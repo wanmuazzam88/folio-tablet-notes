@@ -47,6 +47,10 @@ private val LightColorScheme = lightColorScheme(
     onSurface = InkPrimaryLight,
     surfaceVariant = SidebarLight,
     onSurfaceVariant = InkSecondaryLight,
+    surfaceContainer = CardElevatedLight,
+    surfaceContainerLow = ToolbarLight,
+    surfaceContainerHigh = CardElevatedLight,
+    surfaceContainerHighest = SidebarLight,
     outline = DividerLight,
     outlineVariant = DividerLight
 )
@@ -64,6 +68,10 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = InkPrimaryDark,
     surfaceVariant = SidebarDark,
     onSurfaceVariant = InkSecondaryDark,
+    surfaceContainer = CardElevatedDark,
+    surfaceContainerLow = ToolbarDark,
+    surfaceContainerHigh = CardElevatedDark,
+    surfaceContainerHighest = SidebarDark,
     outline = DividerDark,
     outlineVariant = DividerDark
 )

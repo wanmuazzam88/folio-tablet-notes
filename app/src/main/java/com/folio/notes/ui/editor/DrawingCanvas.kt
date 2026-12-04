@@ -18,58 +18,109 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import com.folio.notes.ai.PageRegionRect
 import com.folio.notes.canvas.HitTester
 import com.folio.notes.canvas.PaperTemplateRenderer
+import com.folio.notes.canvas.ShapeGeometry
+import com.folio.notes.canvas.ShapeHandleKind
+import com.folio.notes.canvas.ShapeRenderer
+import com.folio.notes.canvas.SmartInkEngine
 import com.folio.notes.canvas.StrokeRenderer
+import com.folio.notes.canvas.StrokeStabilizer
+import com.folio.notes.data.PdfPageBitmapCache
 import com.folio.notes.model.DrawingTool
+import com.folio.notes.model.HighlighterLineMode
 import com.folio.notes.model.NotePage
+import com.folio.notes.model.PenSettings
+import com.folio.notes.model.ShapeAnnotation
+import com.folio.notes.model.ShapeType
 import com.folio.notes.model.Stroke
 import com.folio.notes.model.StrokePoint
 import com.folio.notes.ui.theme.LocalFolioColors
+import java.io.File
 import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
- * Interactive tablet paper canvas supporting stylus pressure/velocity smoothing,
- * hardware stylus eraser detection, palm rejection, two-finger pinch-zoom & pan,
- * precision/stroke erasing, lasso move, and crisp vector rendering.
+ * Interactive tablet paper canvas supporting:
+ * - Pressure & velocity Fountain Pen, Ballpoint, Textured Pencil, Highlighter
+ * - Smart Ink: Stabilization, Hold-to-Draw shape snapping, Scribble-to-Erase
+ * - 2D/3D/Math Shapes tool with interactive corner & orange control handles
+ * - Imported PDF page backgrounds
+ * - Ask Gemini highlight region selector
+ * - Two-finger pinch-zoom & pan + Stylus-Only palm rejection
  */
 @Composable
 fun DrawingCanvas(
+    filesDir: File,
     page: NotePage,
     activeTool: DrawingTool,
     activeColorArgb: Long,
     activeStrokeWidth: Float,
     eraserRadius: Float,
+    penSettings: PenSettings,
+    activeShapeType: ShapeType,
+    shapeFillEnabled: Boolean,
     stylusOnlyMode: Boolean,
     selectedStrokeIds: Set<String>,
+    selectedShapeId: String?,
+    aiHighlightRegion: PageRegionRect?,
     resetViewportSignal: Int,
     onCommitStroke: (Stroke) -> Unit,
+    onCommitShape: (ShapeAnnotation, Boolean) -> Unit,
+    onSelectShape: (String?) -> Unit,
+    onUpdateShape: (ShapeAnnotation, Boolean) -> Unit,
     onEraseAt: (x: Float, y: Float, precision: Boolean, isFirstHitInGesture: Boolean) -> Boolean,
+    onScribbleErase: (List<StrokePoint>) -> Boolean,
     onLassoComplete: (List<StrokePoint>) -> Unit,
     onMoveSelectedStrokes: (dx: Float, dy: Float) -> Unit,
     onClearSelection: () -> Unit,
     onTapForText: (x: Float, y: Float) -> Unit,
+    onAiRegionSelected: (PageRegionRect) -> Unit,
+    onStatusMessage: (String) -> Unit,
     onZoomChanged: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val folioColors = LocalFolioColors.current
+    val haptic = LocalHapticFeedback.current
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var userScale by remember(page.id) { mutableFloatStateOf(1f) }
     var userPan by remember(page.id) { mutableStateOf(Offset.Zero) }
 
-    // Reset zoom & pan when user taps "Fit Page"
+    // Load PDF page background bitmap asynchronously when present
+    var pdfImageBitmap by remember(page.id, page.pdfBackground) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
+    LaunchedEffect(page.id, page.pdfBackground) {
+        val ref = page.pdfBackground
+        pdfImageBitmap = if (ref != null) {
+            PdfPageBitmapCache.renderPage(filesDir, ref, targetWidth = 1400)?.asImageBitmap()
+        } else {
+            null
+        }
+    }
+
     LaunchedEffect(resetViewportSignal) {
         if (resetViewportSignal > 0) {
             userScale = 1f
@@ -78,23 +129,30 @@ fun DrawingCanvas(
         }
     }
 
-    // Live in-progress drawing state
+    // Live in-progress drawing/shape/AI selection states
     var activeStroke by remember(page.id) { mutableStateOf<Stroke?>(null) }
     var activeStrokeVersion by remember(page.id) { mutableIntStateOf(0) }
+    var liveSnappedShape by remember(page.id) { mutableStateOf<ShapeAnnotation?>(null) }
+    var draftShape by remember(page.id) { mutableStateOf<ShapeAnnotation?>(null) }
+    var liveModifiedShape by remember(page.id) { mutableStateOf<ShapeAnnotation?>(null) }
+    var draftAiRect by remember(page.id) { mutableStateOf<PageRegionRect?>(null) }
     var lassoPolygon by remember(page.id) { mutableStateOf<List<StrokePoint>>(emptyList()) }
     var selectionDragOffset by remember(page.id) { mutableStateOf(Offset.Zero) }
     var eraserCursorPagePos by remember(page.id) { mutableStateOf<Offset?>(null) }
 
-    // Keep latest callback/state references for pointerInput
+    // Keep latest state references for pointerInput
     val latestPage by rememberUpdatedState(page)
     val latestTool by rememberUpdatedState(activeTool)
     val latestColor by rememberUpdatedState(activeColorArgb)
     val latestWidth by rememberUpdatedState(activeStrokeWidth)
-    val latestEraserRadius by rememberUpdatedState(eraserRadius)
+    val latestPenSettings by rememberUpdatedState(penSettings)
+    val latestShapeType by rememberUpdatedState(activeShapeType)
+    val latestShapeFill by rememberUpdatedState(shapeFillEnabled)
     val latestStylusOnly by rememberUpdatedState(stylusOnlyMode)
     val latestSelectedIds by rememberUpdatedState(selectedStrokeIds)
+    val latestSelectedShapeId by rememberUpdatedState(selectedShapeId)
+    val latestHaptic by rememberUpdatedState(haptic)
 
-    // Compute base fit transform from viewportSize & page dimensions
     val baseFit = remember(viewportSize, page.width, page.height) {
         if (viewportSize.width == 0 || viewportSize.height == 0) {
             Triple(1f, 0f, 0f)
@@ -137,29 +195,93 @@ fun DrawingCanvas(
                     var prevMultiSpan = 0f
 
                     var mode = GestureMode.NONE
+                    var drawingToolInGesture = DrawingTool.FOUNTAIN_PEN
                     var activePoints = mutableListOf<StrokePoint>()
+                    var lastSignificantMoveMs = 0L
+                    var holdAnchor = Offset.Zero
+                    var hasSnappedInGesture = false
+
                     var hasErasedInGesture = false
                     var dragStartPagePos = Offset.Zero
                     var lastPanScreenPos = Offset.Zero
 
+                    var shapeOrigin = Offset.Zero
+                    var activeEditingShape: ShapeAnnotation? = null
+                    var activeHandleKind: ShapeHandleKind? = null
+                    var aiDragOrigin = Offset.Zero
+
                     while (true) {
-                        val event = awaitPointerEvent()
+                        val shouldPollForHold = mode == GestureMode.DRAWING &&
+                            !hasSnappedInGesture &&
+                            (
+                                (drawingToolInGesture in setOf(
+                                    DrawingTool.FOUNTAIN_PEN,
+                                    DrawingTool.BALLPOINT_PEN,
+                                    DrawingTool.PENCIL
+                                ) && latestPenSettings.holdToDrawShape) ||
+                                    (drawingToolInGesture == DrawingTool.HIGHLIGHTER &&
+                                        latestPenSettings.highlighterLineMode == HighlighterLineMode.HOLD_TO_STRAIGHT)
+                                )
+
+                        val event = if (shouldPollForHold) {
+                            withTimeoutOrNull(120L) { awaitPointerEvent() }
+                        } else {
+                            awaitPointerEvent()
+                        }
+
+                        // Motionless hold detection on timeout
+                        if (event == null) {
+                            val elapsed = System.currentTimeMillis() - lastSignificantMoveMs
+                            if (elapsed >= 450L && activePoints.size >= 5 && !hasSnappedInGesture) {
+                                if (drawingToolInGesture == DrawingTool.HIGHLIGHTER) {
+                                    activeStroke = activeStroke?.let {
+                                        SmartInkEngine.straightenHighlighterStroke(it)
+                                    }
+                                    hasSnappedInGesture = true
+                                    activeStrokeVersion++
+                                    latestHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onStatusMessage("Straightened highlight")
+                                } else {
+                                    val snapped = SmartInkEngine.recognizeHoldShape(
+                                        points = activePoints,
+                                        colorArgb = latestColor,
+                                        strokeWidth = latestWidth,
+                                        lineStyle = latestPenSettings.lineStyle
+                                    )
+                                    if (snapped != null) {
+                                        liveSnappedShape = snapped
+                                        activeStroke = null
+                                        hasSnappedInGesture = true
+                                        activeStrokeVersion++
+                                        latestHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onStatusMessage("Snapped to ${snapped.type.displayName}")
+                                    }
+                                }
+                            }
+                            continue
+                        }
+
                         val pressed = event.changes.filter { it.pressed }
 
-                        // Handle two-finger pinch-to-zoom and pan
+                        // Two-finger pinch-to-zoom & pan
                         if (pressed.size >= 2) {
-                            // Cancel any accidental single-finger stroke that just started
-                            if (mode == GestureMode.DRAWING && activePoints.size <= 4) {
+                            if (mode == GestureMode.DRAWING && activePoints.size <= 4 && !hasSnappedInGesture) {
                                 activeStroke = null
                                 activePoints.clear()
-                            } else if (mode == GestureMode.DRAWING && activePoints.size > 4) {
-                                activeStroke?.let(onCommitStroke)
+                            } else if (mode == GestureMode.DRAWING) {
+                                liveSnappedShape?.let { onCommitShape(it, false) }
+                                    ?: activeStroke?.let(onCommitStroke)
+                                liveSnappedShape = null
                                 activeStroke = null
                                 activePoints.clear()
                             }
                             eraserCursorPagePos = null
                             lassoPolygon = emptyList()
                             selectionDragOffset = Offset.Zero
+                            draftShape = null
+                            liveModifiedShape = null
+                            draftAiRect = null
+                            hasSnappedInGesture = false
                             mode = GestureMode.MULTI_TOUCH
 
                             val p0 = pressed[0].position
@@ -189,7 +311,6 @@ fun DrawingCanvas(
                             continue
                         }
 
-                        // Exit multi-touch once fewer than 2 fingers remain
                         if (inMultiTouch) {
                             if (pressed.isEmpty()) {
                                 inMultiTouch = false
@@ -199,17 +320,37 @@ fun DrawingCanvas(
                             continue
                         }
 
-                        // All pointers released -> finalize current gesture
+                        // Finalize gesture on release
                         if (pressed.isEmpty()) {
                             when (mode) {
                                 GestureMode.DRAWING -> {
-                                    activeStroke?.let { finished ->
-                                        if (finished.points.isNotEmpty()) {
-                                            onCommitStroke(finished)
+                                    val snapped = liveSnappedShape
+                                    if (snapped != null) {
+                                        onCommitShape(snapped, false)
+                                    } else {
+                                        val finished = activeStroke
+                                        if (finished != null && finished.points.isNotEmpty()) {
+                                            val canScribble = !hasSnappedInGesture &&
+                                                latestPenSettings.scribbleToErase &&
+                                                drawingToolInGesture in setOf(
+                                                    DrawingTool.FOUNTAIN_PEN,
+                                                    DrawingTool.BALLPOINT_PEN,
+                                                    DrawingTool.PENCIL
+                                                )
+                                            val erased = canScribble &&
+                                                SmartInkEngine.detectScribbleGesture(activePoints) &&
+                                                onScribbleErase(activePoints)
+                                            if (erased) {
+                                                latestHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            } else {
+                                                onCommitStroke(finished)
+                                            }
                                         }
                                     }
                                     activeStroke = null
+                                    liveSnappedShape = null
                                     activePoints.clear()
+                                    hasSnappedInGesture = false
                                 }
                                 GestureMode.ERASING -> {
                                     eraserCursorPagePos = null
@@ -232,6 +373,30 @@ fun DrawingCanvas(
                                     }
                                     selectionDragOffset = Offset.Zero
                                 }
+                                GestureMode.SHAPE_CREATE -> {
+                                    val finalDraft = draftShape
+                                    if (finalDraft != null && (finalDraft.width >= 16f || finalDraft.height >= 16f)) {
+                                        onCommitShape(finalDraft, true)
+                                    }
+                                    draftShape = null
+                                }
+                                GestureMode.SHAPE_HANDLE_DRAG, GestureMode.SHAPE_MOVE -> {
+                                    liveModifiedShape?.let { updated ->
+                                        onUpdateShape(updated, true)
+                                    }
+                                    liveModifiedShape = null
+                                    activeEditingShape = null
+                                    activeHandleKind = null
+                                }
+                                GestureMode.AI_REGION_DRAG -> {
+                                    val finalRect = draftAiRect
+                                    draftAiRect = null
+                                    if (finalRect != null && finalRect.width >= 24f && finalRect.height >= 24f) {
+                                        onAiRegionSelected(finalRect)
+                                    } else {
+                                        onStatusMessage("Drag a highlight box over the area you want Gemini to explain")
+                                    }
+                                }
                                 else -> Unit
                             }
                             mode = GestureMode.NONE
@@ -245,11 +410,13 @@ fun DrawingCanvas(
                         val isHardwareEraser = change.type == PointerType.Eraser
                         val isTouch = change.type == PointerType.Touch
 
-                        // Gesture start
+                        // Start new gesture
                         if (mode == GestureMode.NONE) {
                             val effectiveTool = when {
                                 isHardwareEraser -> DrawingTool.STROKE_ERASER
-                                latestStylusOnly && isTouch && latestTool != DrawingTool.TEXT -> DrawingTool.PAN
+                                latestStylusOnly && isTouch &&
+                                    latestTool != DrawingTool.TEXT &&
+                                    latestTool != DrawingTool.AI_SELECT -> DrawingTool.PAN
                                 else -> latestTool
                             }
 
@@ -265,6 +432,64 @@ fun DrawingCanvas(
                                         pagePos.y in 0f..latestPage.height
                                     ) {
                                         onTapForText(pagePos.x, pagePos.y)
+                                    }
+                                }
+
+                                DrawingTool.AI_SELECT -> {
+                                    mode = GestureMode.AI_REGION_DRAG
+                                    val cx = pagePos.x.coerceIn(0f, latestPage.width)
+                                    val cy = pagePos.y.coerceIn(0f, latestPage.height)
+                                    aiDragOrigin = Offset(cx, cy)
+                                    draftAiRect = PageRegionRect(cx, cy, cx, cy)
+                                }
+
+                                DrawingTool.SHAPES -> {
+                                    val currentSelected = latestPage.shapes.find {
+                                        it.id == latestSelectedShapeId
+                                    }
+                                    val hitRadius = (24f / latestTotalScale.coerceAtLeast(0.25f))
+                                    val hitHandle = currentSelected?.let {
+                                        ShapeGeometry.hitTestHandle(it, pagePos.x, pagePos.y, hitRadius)
+                                    }
+
+                                    if (currentSelected != null && hitHandle != null) {
+                                        mode = GestureMode.SHAPE_HANDLE_DRAG
+                                        activeEditingShape = currentSelected
+                                        activeHandleKind = hitHandle.kind
+                                        liveModifiedShape = currentSelected
+                                    } else {
+                                        val hitShape = latestPage.shapes.lastOrNull { shape ->
+                                            ShapeGeometry.hitTestShape(shape, pagePos.x, pagePos.y, tolerance = 14f)
+                                        }
+                                        if (hitShape != null) {
+                                            onSelectShape(hitShape.id)
+                                            mode = GestureMode.SHAPE_MOVE
+                                            activeEditingShape = hitShape
+                                            dragStartPagePos = pagePos
+                                            liveModifiedShape = hitShape
+                                        } else {
+                                            onSelectShape(null)
+                                            if (pagePos.x in -30f..(latestPage.width + 30f) &&
+                                                pagePos.y in -30f..(latestPage.height + 30f)
+                                            ) {
+                                                mode = GestureMode.SHAPE_CREATE
+                                                val sx = pagePos.x.coerceIn(0f, latestPage.width)
+                                                val sy = pagePos.y.coerceIn(0f, latestPage.height)
+                                                shapeOrigin = Offset(sx, sy)
+                                                draftShape = ShapeAnnotation(
+                                                    id = UUID.randomUUID().toString(),
+                                                    type = latestShapeType,
+                                                    startX = sx,
+                                                    startY = sy,
+                                                    endX = sx,
+                                                    endY = sy,
+                                                    strokeColorArgb = latestColor,
+                                                    fillColorArgb = if (latestShapeFill) latestColor else null,
+                                                    strokeWidth = latestWidth,
+                                                    lineStyle = latestPenSettings.lineStyle
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -295,13 +520,19 @@ fun DrawingCanvas(
 
                                 DrawingTool.FOUNTAIN_PEN,
                                 DrawingTool.BALLPOINT_PEN,
+                                DrawingTool.PENCIL,
                                 DrawingTool.HIGHLIGHTER -> {
                                     if (pagePos.x in -30f..(latestPage.width + 30f) &&
                                         pagePos.y in -30f..(latestPage.height + 30f)
                                     ) {
                                         mode = GestureMode.DRAWING
+                                        drawingToolInGesture = effectiveTool
+                                        hasSnappedInGesture = false
+                                        liveSnappedShape = null
                                         val clampedX = pagePos.x.coerceIn(0f, latestPage.width)
                                         val clampedY = pagePos.y.coerceIn(0f, latestPage.height)
+                                        holdAnchor = Offset(clampedX, clampedY)
+                                        lastSignificantMoveMs = System.currentTimeMillis()
                                         val pressure = if (isStylus) {
                                             change.pressure.coerceIn(0.08f, 1f)
                                         } else {
@@ -320,6 +551,7 @@ fun DrawingCanvas(
                                             colorArgb = latestColor,
                                             baseWidth = latestWidth,
                                             alpha = if (effectiveTool == DrawingTool.HIGHLIGHTER) 0.34f else 1f,
+                                            lineStyle = latestPenSettings.lineStyle,
                                             points = activePoints.toList()
                                         )
                                         activeStrokeVersion++
@@ -328,7 +560,7 @@ fun DrawingCanvas(
                             }
                             change.consume()
                         } else {
-                            // Gesture continuation
+                            // Continue current gesture
                             when (mode) {
                                 GestureMode.PANNING -> {
                                     val delta = screenPos - lastPanScreenPos
@@ -339,32 +571,122 @@ fun DrawingCanvas(
                                 GestureMode.DRAWING -> {
                                     val clampedX = pagePos.x.coerceIn(0f, latestPage.width)
                                     val clampedY = pagePos.y.coerceIn(0f, latestPage.height)
-                                    val lastPt = activePoints.lastOrNull()
-                                    val dist = if (lastPt == null) {
-                                        Float.MAX_VALUE
+                                    val pressure = if (isStylus) {
+                                        change.pressure.coerceIn(0.08f, 1f)
                                     } else {
-                                        hypot(
-                                            (clampedX - lastPt.x).toDouble(),
-                                            (clampedY - lastPt.y).toDouble()
-                                        ).toFloat()
+                                        0.55f
                                     }
-                                    if (dist >= 1.5f) {
-                                        val pressure = if (isStylus) {
-                                            change.pressure.coerceIn(0.08f, 1f)
-                                        } else {
-                                            0.55f
-                                        }
-                                        activePoints.add(
-                                            StrokePoint(
-                                                x = clampedX,
-                                                y = clampedY,
-                                                pressure = pressure,
-                                                timestamp = change.uptimeMillis
+
+                                    // Update hold timer whenever pointer moves significantly
+                                    val distFromAnchor = hypot(
+                                        (clampedX - holdAnchor.x).toDouble(),
+                                        (clampedY - holdAnchor.y).toDouble()
+                                    ).toFloat()
+                                    if (distFromAnchor > 8f) {
+                                        holdAnchor = Offset(clampedX, clampedY)
+                                        lastSignificantMoveMs = System.currentTimeMillis()
+                                    }
+
+                                    val snapped = liveSnappedShape
+                                    if (snapped != null) {
+                                        if (snapped.isLinear && abs(snapped.controlParam - 0.5f) <= 0.02f) {
+                                            val (endX, endY) = snapAxisPoint(
+                                                snapped.startX,
+                                                snapped.startY,
+                                                clampedX,
+                                                clampedY,
+                                                7.0
                                             )
-                                        )
+                                            liveSnappedShape = snapped.copy(endX = endX, endY = endY)
+                                            activeStrokeVersion++
+                                        }
+                                    } else if (drawingToolInGesture == DrawingTool.HIGHLIGHTER &&
+                                        latestPenSettings.highlighterLineMode == HighlighterLineMode.ALWAYS_STRAIGHT
+                                    ) {
+                                        val first = activePoints.first()
+                                        val (sx, sy) = snapAxisPoint(first.x, first.y, clampedX, clampedY, 8.0)
+                                        val endPt = StrokePoint(sx, sy, pressure, change.uptimeMillis)
+                                        activePoints = mutableListOf(first, endPt)
                                         activeStroke = activeStroke?.copy(points = activePoints.toList())
                                         activeStrokeVersion++
+                                    } else {
+                                        val lastPt = activePoints.lastOrNull()
+                                        val dist = if (lastPt == null) {
+                                            Float.MAX_VALUE
+                                        } else {
+                                            hypot(
+                                                (clampedX - lastPt.x).toDouble(),
+                                                (clampedY - lastPt.y).toDouble()
+                                            ).toFloat()
+                                        }
+                                        if (dist >= 1.5f) {
+                                            val stabilized = StrokeStabilizer.stabilizePoint(
+                                                previous = lastPt,
+                                                rawX = clampedX,
+                                                rawY = clampedY,
+                                                pressure = pressure,
+                                                timestamp = change.uptimeMillis,
+                                                stabilization = latestPenSettings.stabilization
+                                            )
+                                            activePoints.add(stabilized)
+                                            activeStroke = activeStroke?.copy(points = activePoints.toList())
+                                            activeStrokeVersion++
+                                        }
                                     }
+                                }
+
+                                GestureMode.SHAPE_CREATE -> {
+                                    val cx = pagePos.x.coerceIn(0f, latestPage.width)
+                                    val cy = pagePos.y.coerceIn(0f, latestPage.height)
+                                    val currentDraft = draftShape
+                                    if (currentDraft != null) {
+                                        draftShape = if (currentDraft.isLinear) {
+                                            val (ex, ey) = snapAxisPoint(shapeOrigin.x, shapeOrigin.y, cx, cy, 5.0)
+                                            currentDraft.copy(
+                                                startX = shapeOrigin.x,
+                                                startY = shapeOrigin.y,
+                                                endX = ex,
+                                                endY = ey
+                                            )
+                                        } else {
+                                            currentDraft.copy(
+                                                startX = min(shapeOrigin.x, cx),
+                                                startY = min(shapeOrigin.y, cy),
+                                                endX = max(shapeOrigin.x, cx),
+                                                endY = max(shapeOrigin.y, cy)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                GestureMode.SHAPE_HANDLE_DRAG -> {
+                                    val baseShape = activeEditingShape
+                                    val kind = activeHandleKind
+                                    if (baseShape != null && kind != null) {
+                                        val cx = pagePos.x.coerceIn(0f, latestPage.width)
+                                        val cy = pagePos.y.coerceIn(0f, latestPage.height)
+                                        liveModifiedShape = ShapeGeometry.applyHandleDrag(baseShape, kind, cx, cy)
+                                    }
+                                }
+
+                                GestureMode.SHAPE_MOVE -> {
+                                    val baseShape = activeEditingShape
+                                    if (baseShape != null) {
+                                        val dx = pagePos.x - dragStartPagePos.x
+                                        val dy = pagePos.y - dragStartPagePos.y
+                                        liveModifiedShape = ShapeGeometry.translateShape(baseShape, dx, dy)
+                                    }
+                                }
+
+                                GestureMode.AI_REGION_DRAG -> {
+                                    val cx = pagePos.x.coerceIn(0f, latestPage.width)
+                                    val cy = pagePos.y.coerceIn(0f, latestPage.height)
+                                    draftAiRect = PageRegionRect(
+                                        left = min(aiDragOrigin.x, cx),
+                                        top = min(aiDragOrigin.y, cy),
+                                        right = max(aiDragOrigin.x, cx),
+                                        bottom = max(aiDragOrigin.y, cy)
+                                    )
                                 }
 
                                 GestureMode.ERASING -> {
@@ -409,9 +731,12 @@ fun DrawingCanvas(
     ) {
         val currentStrokeVersion = activeStrokeVersion
         val liveStroke = activeStroke
+        val liveSnapped = liveSnappedShape
+        val activeModifiedShape = liveModifiedShape
+        val activeDraftShape = draftShape
+        val activeAiBox = draftAiRect ?: aiHighlightRegion
 
         Canvas(modifier = Modifier.fillMaxSize()) {
-            // Observe activeStrokeVersion to guarantee redraw on every sample
             @Suppress("UNUSED_VARIABLE")
             val tick = currentStrokeVersion
 
@@ -433,14 +758,23 @@ fun DrawingCanvas(
                     cornerRadius = CornerRadius(6f, 6f)
                 )
 
-                // Paper sheet & template ruling
-                PaperTemplateRenderer.drawComposeTemplate(
-                    scope = this,
-                    pageWidth = page.width,
-                    pageHeight = page.height,
-                    template = page.template,
-                    paperTone = page.paperTone
-                )
+                // Paper background: Imported PDF page or Paper template
+                val pdfImg = pdfImageBitmap
+                if (pdfImg != null) {
+                    drawImage(
+                        image = pdfImg,
+                        dstOffset = IntOffset.Zero,
+                        dstSize = IntSize(page.width.roundToInt(), page.height.roundToInt())
+                    )
+                } else {
+                    PaperTemplateRenderer.drawComposeTemplate(
+                        scope = this,
+                        pageWidth = page.width,
+                        pageHeight = page.height,
+                        template = page.template,
+                        paperTone = page.paperTone
+                    )
+                }
 
                 // Subtle paper edge outline
                 drawRect(
@@ -458,13 +792,38 @@ fun DrawingCanvas(
                     selectionOffset = selectionDragOffset
                 )
 
-                // Live in-progress stroke
+                // Committed shapes (substituting liveModifiedShape while user is dragging handles)
+                val renderedShapes = if (activeModifiedShape != null) {
+                    page.shapes.map { s -> if (s.id == activeModifiedShape.id) activeModifiedShape else s }
+                } else {
+                    page.shapes
+                }
+                ShapeRenderer.drawComposeShapes(this, renderedShapes)
+
+                // Live in-progress stroke / snapped hold shape / dragged new shape
                 if (liveStroke != null) {
                     StrokeRenderer.drawSingleComposeStroke(this, liveStroke)
+                }
+                if (liveSnapped != null) {
+                    ShapeRenderer.drawComposeShape(this, liveSnapped)
+                }
+                if (activeDraftShape != null) {
+                    ShapeRenderer.drawComposeShape(this, activeDraftShape)
                 }
 
                 // Text annotations
                 StrokeRenderer.drawComposeTextAnnotations(this, page.textAnnotations)
+
+                // Selected shape resize & orange control handles
+                val selectedShapeToHighlight = activeModifiedShape
+                    ?: page.shapes.find { it.id == selectedShapeId }
+                if (selectedShapeToHighlight != null) {
+                    ShapeRenderer.drawComposeSelectionHandles(
+                        scope = this,
+                        shape = selectedShapeToHighlight,
+                        invScale = 1f / userScale.coerceAtLeast(0.25f)
+                    )
+                }
 
                 // Lasso loop preview
                 if (lassoPolygon.size >= 2) {
@@ -516,6 +875,28 @@ fun DrawingCanvas(
                     }
                 }
 
+                // Glowing Ask Gemini highlight box
+                if (activeAiBox != null && activeAiBox.width > 4f && activeAiBox.height > 4f) {
+                    drawRoundRect(
+                        color = Color(0xFFE67E22).copy(alpha = 0.14f),
+                        topLeft = Offset(activeAiBox.left, activeAiBox.top),
+                        size = Size(activeAiBox.width, activeAiBox.height),
+                        cornerRadius = CornerRadius(12f, 12f)
+                    )
+                    drawRoundRect(
+                        color = Color(0xFFD35400),
+                        topLeft = Offset(activeAiBox.left, activeAiBox.top),
+                        size = Size(activeAiBox.width, activeAiBox.height),
+                        cornerRadius = CornerRadius(12f, 12f),
+                        style = ComposeStroke(
+                            width = 2.8f / userScale,
+                            pathEffect = PathEffect.dashPathEffect(
+                                floatArrayOf(12f / userScale, 7f / userScale)
+                            )
+                        )
+                    )
+                }
+
                 // Eraser ring cursor feedback
                 eraserCursorPagePos?.let { cursor ->
                     drawCircle(
@@ -535,6 +916,24 @@ fun DrawingCanvas(
     }
 }
 
+private fun snapAxisPoint(
+    sx: Float,
+    sy: Float,
+    ex: Float,
+    ey: Float,
+    toleranceDeg: Double
+): Pair<Float, Float> {
+    val dx = (ex - sx).toDouble()
+    val dy = (ey - sy).toDouble()
+    if (hypot(dx, dy) < 12.0) return ex to ey
+    val angleDeg = abs(atan2(dy, dx) * 180.0 / PI)
+    return when {
+        angleDeg <= toleranceDeg || abs(angleDeg - 180.0) <= toleranceDeg -> ex to sy
+        abs(angleDeg - 90.0) <= toleranceDeg -> sx to ey
+        else -> ex to ey
+    }
+}
+
 private enum class GestureMode {
     NONE,
     MULTI_TOUCH,
@@ -543,5 +942,9 @@ private enum class GestureMode {
     ERASING,
     LASSO_DRAW,
     LASSO_MOVE,
+    SHAPE_CREATE,
+    SHAPE_MOVE,
+    SHAPE_HANDLE_DRAG,
+    AI_REGION_DRAG,
     TEXT_TAP
 }

@@ -25,7 +25,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val repository = (application as FolioApplication).repository
+        val app = application as FolioApplication
+        val repository = app.repository
+        val geminiSettingsStore = app.geminiSettingsStore
 
         setContent {
             val libraryViewModel: LibraryViewModel = viewModel(
@@ -43,7 +45,8 @@ class MainActivity : ComponentActivity() {
                     if (notebookId == null) {
                         LibraryScreen(
                             viewModel = libraryViewModel,
-                            onOpenNotebook = { id -> openNotebookId = id }
+                            onOpenNotebook = { id -> openNotebookId = id },
+                            geminiSettingsStore = geminiSettingsStore
                         )
                     } else {
                         BackHandler {
@@ -56,7 +59,8 @@ class MainActivity : ComponentActivity() {
                         NotebookEditorScreen(
                             viewModel = editorViewModel,
                             onBack = { openNotebookId = null },
-                            onCycleTheme = libraryViewModel::cycleThemeMode
+                            onCycleTheme = libraryViewModel::cycleThemeMode,
+                            geminiSettingsStore = geminiSettingsStore
                         )
                     }
                 }

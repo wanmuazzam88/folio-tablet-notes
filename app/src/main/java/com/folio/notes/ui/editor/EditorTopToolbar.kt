@@ -1,5 +1,6 @@
 package com.folio.notes.ui.editor
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,16 +24,21 @@ import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.BorderColor
 import androidx.compose.material.icons.outlined.Brush
+import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Create
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FormatColorFill
+import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenWith
 import androidx.compose.material.icons.outlined.PanTool
@@ -40,6 +46,7 @@ import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -49,6 +56,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -61,10 +69,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folio.notes.model.DrawingTool
+import com.folio.notes.model.HighlighterLineMode
 import com.folio.notes.model.InkPalettes
+import com.folio.notes.model.LineStyle
+import com.folio.notes.model.PenSettings
 import com.folio.notes.ui.theme.LocalFolioColors
 import com.folio.notes.viewmodel.EditorUiState
 
@@ -77,20 +89,32 @@ fun EditorTopToolbar(
     onSelectTool: (DrawingTool) -> Unit,
     onSelectColor: (Long) -> Unit,
     onSetStrokeWidth: (Float) -> Unit,
+    onUpdatePenSettings: ((PenSettings) -> PenSettings) -> Unit,
+    onOpenShapePicker: () -> Unit,
+    onToggleShapeFill: () -> Unit,
     onToggleStylusOnly: () -> Unit,
     onOpenPageOverview: () -> Unit,
     onOpenTemplatePicker: () -> Unit,
     onAddPage: () -> Unit,
+    onImportPdfPages: () -> Unit,
     onOpenExport: () -> Unit,
     onClearPage: () -> Unit,
     onToggleOrientation: () -> Unit,
     onCycleTheme: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    initialPenSettingsExpanded: Boolean = false
 ) {
     val folioColors = LocalFolioColors.current
     val notebook = state.notebook
-    var showStrokeMenu by remember { mutableStateOf(false) }
+    var showSmartPenMenu by remember { mutableStateOf(initialPenSettingsExpanded) }
     var showMoreMenu by remember { mutableStateOf(false) }
+
+    val isPenLikeTool = state.activeTool in setOf(
+        DrawingTool.FOUNTAIN_PEN,
+        DrawingTool.BALLPOINT_PEN,
+        DrawingTool.PENCIL,
+        DrawingTool.HIGHLIGHTER
+    )
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -134,10 +158,13 @@ fun EditorTopToolbar(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         val totalPages = notebook?.pages?.size ?: 1
+                        val pageDesc = if (state.currentPage?.pdfBackground != null) {
+                            "PDF Page"
+                        } else {
+                            state.currentPage?.template?.displayName ?: ""
+                        }
                         Text(
-                            text = "Page ${state.currentPageIndex + 1} of $totalPages • ${
-                                state.currentPage?.template?.displayName ?: ""
-                            }",
+                            text = "Page ${state.currentPageIndex + 1} of $totalPages • $pageDesc",
                             style = MaterialTheme.typography.labelMedium,
                             color = folioColors.inkMuted
                         )
@@ -169,12 +196,11 @@ fun EditorTopToolbar(
                     }
                 }
 
-                // Right cluster: Palm rejection, Pages, Template, Add Page, PDF, More
+                // Right cluster: Palm rejection, Pages, Template, Add Page, Export PDF, More
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    // Stylus-Only palm rejection chip
                     Surface(
                         onClick = onToggleStylusOnly,
                         shape = RoundedCornerShape(18.dp),
@@ -183,7 +209,7 @@ fun EditorTopToolbar(
                         } else {
                             Color.Transparent
                         },
-                        border = androidx.compose.foundation.BorderStroke(
+                        border = BorderStroke(
                             1.dp,
                             if (state.stylusOnlyMode) MaterialTheme.colorScheme.primary else folioColors.divider
                         )
@@ -260,6 +286,14 @@ fun EditorTopToolbar(
                             onDismissRequest = { showMoreMenu = false }
                         ) {
                             DropdownMenuItem(
+                                text = { Text("Import PDF Pages…") },
+                                leadingIcon = { Icon(Icons.Outlined.UploadFile, null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onImportPdfPages()
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Rotate Page (Portrait / Landscape)") },
                                 leadingIcon = { Icon(Icons.Outlined.OpenWith, null) },
                                 onClick = {
@@ -291,7 +325,7 @@ fun EditorTopToolbar(
 
             HorizontalDivider(color = folioColors.divider, thickness = 1.dp)
 
-            // Secondary ink & tool rail — horizontally scrollable for compact or split-screen tablets
+            // Secondary ink & tool rail
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -300,28 +334,54 @@ fun EditorTopToolbar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Tool selector group
                 ToolButton(
                     icon = Icons.Outlined.Brush,
                     label = "Fountain",
                     selected = state.activeTool == DrawingTool.FOUNTAIN_PEN,
-                    onClick = { onSelectTool(DrawingTool.FOUNTAIN_PEN) }
+                    onClick = {
+                        if (state.activeTool == DrawingTool.FOUNTAIN_PEN) showSmartPenMenu = true
+                        else onSelectTool(DrawingTool.FOUNTAIN_PEN)
+                    }
                 )
                 ToolButton(
                     icon = Icons.Outlined.Create,
                     label = "Pen",
                     selected = state.activeTool == DrawingTool.BALLPOINT_PEN,
-                    onClick = { onSelectTool(DrawingTool.BALLPOINT_PEN) }
+                    onClick = {
+                        if (state.activeTool == DrawingTool.BALLPOINT_PEN) showSmartPenMenu = true
+                        else onSelectTool(DrawingTool.BALLPOINT_PEN)
+                    }
+                )
+                ToolButton(
+                    icon = Icons.Outlined.Gesture,
+                    label = "Pencil",
+                    selected = state.activeTool == DrawingTool.PENCIL,
+                    onClick = {
+                        if (state.activeTool == DrawingTool.PENCIL) showSmartPenMenu = true
+                        else onSelectTool(DrawingTool.PENCIL)
+                    }
                 )
                 ToolButton(
                     icon = Icons.Outlined.BorderColor,
                     label = "Highlight",
                     selected = state.activeTool == DrawingTool.HIGHLIGHTER,
-                    onClick = { onSelectTool(DrawingTool.HIGHLIGHTER) }
+                    onClick = {
+                        if (state.activeTool == DrawingTool.HIGHLIGHTER) showSmartPenMenu = true
+                        else onSelectTool(DrawingTool.HIGHLIGHTER)
+                    }
+                )
+                ToolButton(
+                    icon = Icons.Outlined.Category,
+                    label = "Shapes",
+                    selected = state.activeTool == DrawingTool.SHAPES,
+                    onClick = {
+                        if (state.activeTool == DrawingTool.SHAPES) onOpenShapePicker()
+                        else onSelectTool(DrawingTool.SHAPES)
+                    }
                 )
                 ToolButton(
                     icon = Icons.Outlined.AutoFixHigh,
-                    label = "Erase Stroke",
+                    label = "Erase",
                     selected = state.activeTool == DrawingTool.STROKE_ERASER,
                     onClick = { onSelectTool(DrawingTool.STROKE_ERASER) }
                 )
@@ -338,6 +398,13 @@ fun EditorTopToolbar(
                     onClick = { onSelectTool(DrawingTool.LASSO) }
                 )
                 ToolButton(
+                    icon = Icons.Outlined.AutoAwesome,
+                    label = "Ask Gemini",
+                    selected = state.activeTool == DrawingTool.AI_SELECT,
+                    accentTint = true,
+                    onClick = { onSelectTool(DrawingTool.AI_SELECT) }
+                )
+                ToolButton(
                     icon = Icons.Outlined.TextFields,
                     label = "Text",
                     selected = state.activeTool == DrawingTool.TEXT,
@@ -352,13 +419,70 @@ fun EditorTopToolbar(
 
                 ToolbarDivider()
 
+                // Contextual Shape controls when Shapes tool is active
+                if (state.activeTool == DrawingTool.SHAPES) {
+                    Surface(
+                        onClick = onOpenShapePicker,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = state.activeShapeType.displayName,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = "Choose shape",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = onToggleShapeFill,
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (state.shapeFillEnabled) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        border = BorderStroke(
+                            1.dp,
+                            if (state.shapeFillEnabled) MaterialTheme.colorScheme.primary else folioColors.divider
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FormatColorFill,
+                                contentDescription = "Fill shape",
+                                modifier = Modifier.size(15.dp),
+                                tint = if (state.shapeFillEnabled) MaterialTheme.colorScheme.primary else folioColors.inkMuted
+                            )
+                            Text(
+                                text = "Fill",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (state.shapeFillEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    ToolbarDivider()
+                }
+
                 // Contextual Ink Color Swatches
-                val isInkTool = state.activeTool == DrawingTool.FOUNTAIN_PEN ||
-                    state.activeTool == DrawingTool.BALLPOINT_PEN ||
-                    state.activeTool == DrawingTool.HIGHLIGHTER ||
+                val isInkOrShapeTool = isPenLikeTool ||
+                    state.activeTool == DrawingTool.SHAPES ||
                     state.activeTool == DrawingTool.TEXT
 
-                if (isInkTool) {
+                if (isInkOrShapeTool) {
                     val palette = if (state.activeTool == DrawingTool.HIGHLIGHTER) {
                         InkPalettes.highlighterColors
                     } else {
@@ -369,10 +493,9 @@ fun EditorTopToolbar(
                         horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         palette.forEach { argb ->
-                            val isSelected = state.activeColorArgb == argb
                             ColorSwatchDot(
                                 color = Color(argb),
-                                selected = isSelected,
+                                selected = state.activeColorArgb == argb,
                                 onClick = { onSelectColor(argb) }
                             )
                         }
@@ -381,10 +504,13 @@ fun EditorTopToolbar(
                     ToolbarDivider()
                 }
 
-                // Stroke width / Eraser size presets + slider dropdown
-                val showWidthControls = state.activeTool != DrawingTool.LASSO &&
-                    state.activeTool != DrawingTool.PAN &&
-                    state.activeTool != DrawingTool.TEXT
+                // Stroke width presets + Smart Pen Settings popover
+                val showWidthControls = state.activeTool !in setOf(
+                    DrawingTool.LASSO,
+                    DrawingTool.PAN,
+                    DrawingTool.TEXT,
+                    DrawingTool.AI_SELECT
+                )
 
                 if (showWidthControls) {
                     val presets = when (state.activeTool) {
@@ -434,46 +560,58 @@ fun EditorTopToolbar(
                         }
 
                         Box {
-                            IconButton(
-                                onClick = { showStrokeMenu = true },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Tune,
-                                    contentDescription = "Fine tune stroke width",
-                                    modifier = Modifier.size(18.dp),
-                                    tint = folioColors.inkMuted
+                            Surface(
+                                onClick = { showSmartPenMenu = true },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (showSmartPenMenu) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    Color.Transparent
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (showSmartPenMenu) MaterialTheme.colorScheme.primary else folioColors.divider
                                 )
-                            }
-                            DropdownMenu(
-                                expanded = showStrokeMenu,
-                                onDismissRequest = { showStrokeMenu = false }
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .width(220.dp)
-                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    val range = when (state.activeTool) {
-                                        DrawingTool.HIGHLIGHTER -> 12f..60f
-                                        DrawingTool.STROKE_ERASER, DrawingTool.PRECISION_ERASER -> 10f..56f
-                                        else -> 1.5f..20f
-                                    }
-                                    Text(
-                                        text = "Size: ${"%.1f".format(state.activeStrokeWidth)} pt",
-                                        style = MaterialTheme.typography.labelLarge
+                                    Icon(
+                                        imageVector = Icons.Outlined.Tune,
+                                        contentDescription = "Smart Pen Settings",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = if (showSmartPenMenu) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            folioColors.inkMuted
+                                        }
                                     )
-                                    Spacer(Modifier.height(4.dp))
-                                    Slider(
-                                        value = state.activeStrokeWidth.coerceIn(range.start, range.endInclusive),
-                                        onValueChange = onSetStrokeWidth,
-                                        valueRange = range,
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = MaterialTheme.colorScheme.primary,
-                                            activeTrackColor = MaterialTheme.colorScheme.primary
+                                    if (isPenLikeTool || state.activeTool == DrawingTool.SHAPES) {
+                                        Text(
+                                            text = "Smart Ink",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (showSmartPenMenu) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
                                         )
-                                    )
+                                    }
                                 }
+                            }
+
+                            DropdownMenu(
+                                expanded = showSmartPenMenu,
+                                onDismissRequest = { showSmartPenMenu = false }
+                            ) {
+                                SmartPenSettingsMenuContent(
+                                    state = state,
+                                    isPenLikeTool = isPenLikeTool,
+                                    onSetStrokeWidth = onSetStrokeWidth,
+                                    onUpdatePenSettings = onUpdatePenSettings
+                                )
                             }
                         }
                     }
@@ -485,10 +623,210 @@ fun EditorTopToolbar(
 }
 
 @Composable
+private fun SmartPenSettingsMenuContent(
+    state: EditorUiState,
+    isPenLikeTool: Boolean,
+    onSetStrokeWidth: (Float) -> Unit,
+    onUpdatePenSettings: ((PenSettings) -> PenSettings) -> Unit
+) {
+    val folioColors = LocalFolioColors.current
+    val pen = state.penSettings
+
+    Column(
+        modifier = Modifier
+            .width(300.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = "Brush & Smart Ink",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+
+        // Size slider
+        val range = when (state.activeTool) {
+            DrawingTool.HIGHLIGHTER -> 12f..60f
+            DrawingTool.STROKE_ERASER, DrawingTool.PRECISION_ERASER -> 10f..56f
+            else -> 1.5f..20f
+        }
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Thickness", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    "${"%.1f".format(state.activeStrokeWidth)} pt",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = folioColors.inkMuted
+                )
+            }
+            Slider(
+                value = state.activeStrokeWidth.coerceIn(range.start, range.endInclusive),
+                onValueChange = onSetStrokeWidth,
+                valueRange = range,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = folioColors.divider
+                )
+            )
+        }
+
+        if (isPenLikeTool || state.activeTool == DrawingTool.SHAPES) {
+            // Line style selector (Solid / Dashed / Dotted)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Line Style", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    LineStyle.entries.forEach { style ->
+                        val active = pen.lineStyle == style
+                        Surface(
+                            onClick = { onUpdatePenSettings { it.copy(lineStyle = style) } },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) MaterialTheme.colorScheme.primary else folioColors.divider
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = style.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                textAlign = TextAlign.Center,
+                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 7.dp, horizontal = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isPenLikeTool) {
+            // Stabilization slider
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Stabilization", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        "${(pen.stabilization * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = folioColors.inkMuted
+                    )
+                }
+                Slider(
+                    value = pen.stabilization,
+                    onValueChange = { v -> onUpdatePenSettings { it.copy(stabilization = v) } },
+                    valueRange = 0f..1f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = folioColors.divider
+                    )
+                )
+            }
+
+            if (state.activeTool == DrawingTool.HIGHLIGHTER) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Straight Highlighter", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        HighlighterLineMode.entries.forEach { hMode ->
+                            val active = pen.highlighterLineMode == hMode
+                            val shortLabel = when (hMode) {
+                                HighlighterLineMode.FREEHAND -> "Free"
+                                HighlighterLineMode.HOLD_TO_STRAIGHT -> "Hold"
+                                HighlighterLineMode.ALWAYS_STRAIGHT -> "Always"
+                            }
+                            Surface(
+                                onClick = { onUpdatePenSettings { it.copy(highlighterLineMode = hMode) } },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (active) MaterialTheme.colorScheme.primary else folioColors.divider
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = shortLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    textAlign = TextAlign.Center,
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 7.dp, horizontal = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                HorizontalDivider(color = folioColors.divider)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Hold to Draw Shape", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "Pause at end to snap lines & shapes",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = folioColors.inkMuted
+                        )
+                    }
+                    Switch(
+                        checked = pen.holdToDrawShape,
+                        onCheckedChange = { checked ->
+                            onUpdatePenSettings { it.copy(holdToDrawShape = checked) }
+                        }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Scribble to Erase", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "Zig-zag over ink to delete quickly",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = folioColors.inkMuted
+                        )
+                    }
+                    Switch(
+                        checked = pen.scribbleToErase,
+                        onCheckedChange = { checked ->
+                            onUpdatePenSettings { it.copy(scribbleToErase = checked) }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ToolButton(
     icon: ImageVector,
     label: String,
     selected: Boolean,
+    accentTint: Boolean = false,
     onClick: () -> Unit
 ) {
     val folioColors = LocalFolioColors.current
@@ -497,7 +835,7 @@ private fun ToolButton(
         shape = RoundedCornerShape(10.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
         border = if (selected) {
-            androidx.compose.foundation.BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
+            BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
         } else {
             null
         }
@@ -511,7 +849,11 @@ private fun ToolButton(
                 imageVector = icon,
                 contentDescription = label,
                 modifier = Modifier.size(18.dp),
-                tint = if (selected) MaterialTheme.colorScheme.primary else folioColors.inkMuted
+                tint = when {
+                    selected -> MaterialTheme.colorScheme.primary
+                    accentTint -> MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                    else -> folioColors.inkMuted
+                }
             )
             Text(
                 text = label,

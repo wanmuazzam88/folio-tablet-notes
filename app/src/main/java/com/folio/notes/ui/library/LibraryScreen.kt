@@ -1,5 +1,7 @@
 package com.folio.notes.ui.library
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -38,6 +41,7 @@ import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -45,8 +49,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,113 +62,158 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.folio.notes.ai.GeminiSettings
+import com.folio.notes.ai.GeminiSettingsStore
+import com.folio.notes.ai.InMemoryGeminiSettingsStore
+import com.folio.notes.data.PdfImporter
 import com.folio.notes.model.AppThemeMode
 import com.folio.notes.model.Notebook
+import com.folio.notes.ui.editor.GeminiSettingsDialog
 import com.folio.notes.ui.theme.LocalFolioColors
 import com.folio.notes.viewmodel.LibraryFilter
 import com.folio.notes.viewmodel.LibraryUiState
 import com.folio.notes.viewmodel.LibraryViewModel
 import com.folio.notes.viewmodel.SortOrder
+import kotlinx.coroutines.launch
 
 @Composable
 fun LibraryScreen(
     viewModel: LibraryViewModel,
-    onOpenNotebook: (String) -> Unit
+    onOpenNotebook: (String) -> Unit,
+    geminiSettingsStore: GeminiSettingsStore? = null
 ) {
     val state by viewModel.uiState.collectAsState()
     val folioColors = LocalFolioColors.current
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val effectiveGeminiStore = geminiSettingsStore ?: remember { InMemoryGeminiSettingsStore() }
+    val geminiSettings by effectiveGeminiStore.settingsFlow.collectAsState()
 
     var showCreateNotebook by remember { mutableStateOf(false) }
     var showCreateFolder by remember { mutableStateOf(false) }
+    var showGeminiSettings by remember { mutableStateOf(false) }
     var notebookToRename by remember { mutableStateOf<Notebook?>(null) }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(folioColors.desk)
-    ) {
-        val showPersistentSidebar = maxWidth >= 680.dp
-
-        Row(modifier = Modifier.fillMaxSize()) {
-            if (showPersistentSidebar) {
-                LibrarySidebar(
-                    state = state,
-                    onSelectFilter = viewModel::selectFilter,
-                    onCreateFolder = { showCreateFolder = true },
-                    onDeleteFolder = viewModel::deleteFolder,
-                    onCycleTheme = viewModel::cycleThemeMode,
-                    modifier = Modifier
-                        .width(256.dp)
-                        .fillMaxHeight()
+    val importPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val result = PdfImporter.importFromUri(context, uri)
+            result.onSuccess { imported ->
+                viewModel.importPdfNotebook(
+                    title = imported.title,
+                    pages = imported.pages,
+                    onImported = { created -> onOpenNotebook(created.id) }
                 )
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .fillMaxHeight()
-                        .background(folioColors.divider)
-                )
+            }.onFailure { err ->
+                snackbarHostState.showSnackbar("Unable to import PDF: ${err.message}")
             }
+        }
+    }
 
-            // Main bookshelf pane
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-            ) {
-                LibraryHeaderBar(
-                    state = state,
-                    showCompactControls = !showPersistentSidebar,
-                    onSearchChange = viewModel::updateSearchQuery,
-                    onSelectSort = viewModel::setSortOrder,
-                    onNewNotebook = { showCreateNotebook = true },
-                    onCycleTheme = viewModel::cycleThemeMode
-                )
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = folioColors.desk
+    ) { innerPadding ->
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(folioColors.desk)
+        ) {
+            val showPersistentSidebar = maxWidth >= 680.dp
 
-                if (!showPersistentSidebar) {
-                    CompactFilterStrip(
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (showPersistentSidebar) {
+                    LibrarySidebar(
                         state = state,
+                        geminiSettings = geminiSettings,
                         onSelectFilter = viewModel::selectFilter,
-                        onCreateFolder = { showCreateFolder = true }
+                        onCreateFolder = { showCreateFolder = true },
+                        onDeleteFolder = viewModel::deleteFolder,
+                        onOpenGeminiSettings = { showGeminiSettings = true },
+                        onCycleTheme = viewModel::cycleThemeMode,
+                        modifier = Modifier
+                            .width(256.dp)
+                            .fillMaxHeight()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(folioColors.divider)
                     )
                 }
 
-                if (state.filteredNotebooks.isEmpty() && !state.isLoading) {
-                    EmptyBookshelfState(
-                        isSearching = state.searchQuery.isNotBlank(),
-                        onNewNotebook = { showCreateNotebook = true }
+                // Main bookshelf pane
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                ) {
+                    LibraryHeaderBar(
+                        state = state,
+                        showCompactControls = !showPersistentSidebar,
+                        onSearchChange = viewModel::updateSearchQuery,
+                        onSelectSort = viewModel::setSortOrder,
+                        onImportPdf = { importPdfLauncher.launch(arrayOf("application/pdf")) },
+                        onNewNotebook = { showCreateNotebook = true },
+                        onOpenGeminiSettings = { showGeminiSettings = true },
+                        onCycleTheme = viewModel::cycleThemeMode
                     )
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 195.dp),
-                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(22.dp),
-                        verticalArrangement = Arrangement.spacedBy(24.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(state.filteredNotebooks, key = { it.id }) { notebook ->
-                            NotebookCoverCard(
-                                notebook = notebook,
-                                folders = state.folders,
-                                onOpen = { onOpenNotebook(notebook.id) },
-                                onToggleFavorite = { viewModel.toggleFavorite(notebook.id) },
-                                onRename = { notebookToRename = notebook },
-                                onDuplicate = { viewModel.duplicateNotebook(notebook.id) },
-                                onMoveToFolder = { folderId ->
-                                    viewModel.moveNotebookToFolder(notebook.id, folderId)
-                                },
-                                onDelete = { viewModel.deleteNotebook(notebook.id) }
-                            )
+
+                    if (!showPersistentSidebar) {
+                        CompactFilterStrip(
+                            state = state,
+                            onSelectFilter = viewModel::selectFilter,
+                            onCreateFolder = { showCreateFolder = true }
+                        )
+                    }
+
+                    if (state.filteredNotebooks.isEmpty() && !state.isLoading) {
+                        EmptyBookshelfState(
+                            isSearching = state.searchQuery.isNotBlank(),
+                            onNewNotebook = { showCreateNotebook = true },
+                            onImportPdf = { importPdfLauncher.launch(arrayOf("application/pdf")) }
+                        )
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 195.dp),
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(24.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(state.filteredNotebooks, key = { it.id }) { notebook ->
+                                NotebookCoverCard(
+                                    notebook = notebook,
+                                    folders = state.folders,
+                                    onOpen = { onOpenNotebook(notebook.id) },
+                                    onToggleFavorite = { viewModel.toggleFavorite(notebook.id) },
+                                    onRename = { notebookToRename = notebook },
+                                    onDuplicate = { viewModel.duplicateNotebook(notebook.id) },
+                                    onMoveToFolder = { folderId ->
+                                        viewModel.moveNotebookToFolder(notebook.id, folderId)
+                                    },
+                                    onDelete = { viewModel.deleteNotebook(notebook.id) }
+                                )
+                            }
                         }
                     }
                 }
@@ -197,6 +250,15 @@ fun LibraryScreen(
         )
     }
 
+    if (showGeminiSettings) {
+        GeminiSettingsDialog(
+            currentSettings = geminiSettings,
+            onDismiss = { showGeminiSettings = false },
+            onSave = { key, model -> effectiveGeminiStore.saveSettings(key, model) },
+            onClearKey = { effectiveGeminiStore.clearApiKey() }
+        )
+    }
+
     notebookToRename?.let { nb ->
         RenameNotebookDialog(
             initialTitle = nb.title,
@@ -212,9 +274,11 @@ fun LibraryScreen(
 @Composable
 private fun LibrarySidebar(
     state: LibraryUiState,
+    geminiSettings: GeminiSettings,
     onSelectFilter: (LibraryFilter) -> Unit,
     onCreateFolder: () -> Unit,
     onDeleteFolder: (String) -> Unit,
+    onOpenGeminiSettings: () -> Unit,
     onCycleTheme: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -362,7 +426,47 @@ private fun LibrarySidebar(
         }
 
         HorizontalDivider(color = folioColors.divider)
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
+
+        // Gemini AI Settings Card
+        Surface(
+            onClick = onOpenGeminiSettings,
+            shape = RoundedCornerShape(12.dp),
+            color = folioColors.toolbar,
+            border = BorderStroke(1.dp, folioColors.divider),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = "Gemini AI settings",
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column {
+                    Text(
+                        text = "Gemini AI",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = folioColors.inkMuted
+                    )
+                    Text(
+                        text = if (geminiSettings.isConfigured) {
+                            geminiSettings.modelDisplayName
+                        } else {
+                            "Set up API key"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
 
         // Theme mode toggle button
         Surface(
@@ -452,7 +556,9 @@ private fun LibraryHeaderBar(
     showCompactControls: Boolean,
     onSearchChange: (String) -> Unit,
     onSelectSort: (SortOrder) -> Unit,
+    onImportPdf: () -> Unit,
     onNewNotebook: () -> Unit,
+    onOpenGeminiSettings: () -> Unit,
     onCycleTheme: () -> Unit
 ) {
     val folioColors = LocalFolioColors.current
@@ -485,6 +591,13 @@ private fun LibraryHeaderBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (showCompactControls) {
+                    IconButton(onClick = onOpenGeminiSettings) {
+                        Icon(
+                            Icons.Outlined.AutoAwesome,
+                            contentDescription = "Gemini settings",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     IconButton(onClick = onCycleTheme) {
                         Icon(Icons.Outlined.DarkMode, contentDescription = "Switch theme")
                     }
@@ -530,6 +643,22 @@ private fun LibraryHeaderBar(
                             )
                         }
                     }
+                }
+
+                OutlinedButton(
+                    onClick = onImportPdf,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, folioColors.divider),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.UploadFile,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import PDF", color = MaterialTheme.colorScheme.onSurface)
                 }
 
                 Button(
@@ -641,7 +770,8 @@ private fun FilterPill(
 @Composable
 private fun EmptyBookshelfState(
     isSearching: Boolean,
-    onNewNotebook: () -> Unit
+    onNewNotebook: () -> Unit,
+    onImportPdf: () -> Unit
 ) {
     val folioColors = LocalFolioColors.current
     Box(
@@ -668,17 +798,24 @@ private fun EmptyBookshelfState(
                 text = if (isSearching) {
                     "Try a different search keyword."
                 } else {
-                    "Create a fresh notebook with your favorite paper template."
+                    "Create a fresh notebook or import a PDF to annotate."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = folioColors.inkMuted
             )
             if (!isSearching) {
                 Spacer(Modifier.height(18.dp))
-                Button(onClick = onNewNotebook) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Create Notebook")
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = onImportPdf) {
+                        Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import PDF")
+                    }
+                    Button(onClick = onNewNotebook) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Create Notebook")
+                    }
                 }
             }
         }

@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -258,6 +259,7 @@ fun PageOverviewDialog(
     onMovePage: (Int, Int) -> Unit
 ) {
     val folioColors = LocalFolioColors.current
+    val filesDir = LocalContext.current.filesDir
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -338,6 +340,7 @@ fun PageOverviewDialog(
                                     } else {
                                         folioColors.divider
                                     },
+                                    filesDir = filesDir,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .aspectRatio(0.75f)

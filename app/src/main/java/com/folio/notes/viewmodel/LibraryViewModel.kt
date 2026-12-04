@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.folio.notes.data.NotebookRepository
 import com.folio.notes.model.AppThemeMode
 import com.folio.notes.model.Folder
+import com.folio.notes.model.NotePage
 import com.folio.notes.model.Notebook
 import com.folio.notes.model.NotebookCover
 import com.folio.notes.model.PaperTemplate
@@ -150,6 +151,22 @@ class LibraryViewModel(
                 folderId = resolvedFolder
             )
             onCreated(created)
+        }
+    }
+
+    fun importPdfNotebook(
+        title: String,
+        pages: List<NotePage>,
+        onImported: (Notebook) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val resolvedFolder = (activeFilter.value as? LibraryFilter.FolderFilter)?.folderId
+            val created = repository.importPdfNotebook(
+                title = title,
+                pages = pages,
+                folderId = resolvedFolder
+            )
+            onImported(created)
         }
     }
 

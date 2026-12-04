@@ -8,6 +8,7 @@ import com.folio.notes.model.Notebook
 import com.folio.notes.model.NotebookCover
 import com.folio.notes.model.PaperTemplate
 import com.folio.notes.model.PaperTone
+import com.folio.notes.model.PenSettings
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +35,12 @@ interface NotebookRepository {
         folderId: String?
     ): Notebook
 
+    suspend fun importPdfNotebook(
+        title: String,
+        pages: List<NotePage>,
+        folderId: String?
+    ): Notebook
+
     suspend fun updateNotebook(notebook: Notebook)
     suspend fun deleteNotebook(notebookId: String)
     suspend fun duplicateNotebook(notebookId: String): Notebook?
@@ -46,6 +53,7 @@ interface NotebookRepository {
 
     suspend fun setThemeMode(mode: AppThemeMode)
     suspend fun setStylusOnlyMode(enabled: Boolean)
+    suspend fun setPenSettings(settings: PenSettings)
 }
 
 class FileNotebookRepository(
@@ -116,6 +124,30 @@ class FileNotebookRepository(
         return notebook
     }
 
+    override suspend fun importPdfNotebook(
+        title: String,
+        pages: List<NotePage>,
+        folderId: String?
+    ): Notebook {
+        val now = System.currentTimeMillis()
+        val resolvedPages = if (pages.isNotEmpty()) pages else listOf(NotePage())
+        val notebook = Notebook(
+            id = UUID.randomUUID().toString(),
+            title = title.trim().ifEmpty { "Imported PDF" },
+            folderId = folderId,
+            cover = NotebookCover.SLATE,
+            defaultTemplate = PaperTemplate.BLANK,
+            defaultPaperTone = PaperTone.SOFT_WHITE,
+            createdAt = now,
+            updatedAt = now,
+            pages = resolvedPages
+        )
+        mutateAndPersist { snapshot ->
+            snapshot.copy(notebooks = listOf(notebook) + snapshot.notebooks)
+        }
+        return notebook
+    }
+
     override suspend fun updateNotebook(notebook: Notebook) {
         val updated = notebook.copy(updatedAt = System.currentTimeMillis())
         mutateAndPersist { snapshot ->
@@ -147,6 +179,7 @@ class FileNotebookRepository(
                 page.copy(
                     id = UUID.randomUUID().toString(),
                     strokes = page.strokes.map { it.copy(id = UUID.randomUUID().toString()) },
+                    shapes = page.shapes.map { it.copy(id = UUID.randomUUID().toString()) },
                     textAnnotations = page.textAnnotations.map { it.copy(id = UUID.randomUUID().toString()) }
                 )
             }
@@ -224,6 +257,12 @@ class FileNotebookRepository(
     override suspend fun setStylusOnlyMode(enabled: Boolean) {
         mutateAndPersist { snapshot ->
             snapshot.copy(stylusOnlyMode = enabled)
+        }
+    }
+
+    override suspend fun setPenSettings(settings: PenSettings) {
+        mutateAndPersist { snapshot ->
+            snapshot.copy(penSettings = settings)
         }
     }
 

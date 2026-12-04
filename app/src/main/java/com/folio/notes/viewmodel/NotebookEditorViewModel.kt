@@ -4,15 +4,20 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.folio.notes.canvas.HitTester
+import com.folio.notes.canvas.ShapeGeometry
 import com.folio.notes.data.NotebookRepository
 import com.folio.notes.model.DEFAULT_PAGE_HEIGHT
 import com.folio.notes.model.DEFAULT_PAGE_WIDTH
 import com.folio.notes.model.DrawingTool
 import com.folio.notes.model.InkPalettes
+import com.folio.notes.model.LineStyle
 import com.folio.notes.model.NotePage
 import com.folio.notes.model.Notebook
 import com.folio.notes.model.PaperTemplate
 import com.folio.notes.model.PaperTone
+import com.folio.notes.model.PenSettings
+import com.folio.notes.model.ShapeAnnotation
+import com.folio.notes.model.ShapeType
 import com.folio.notes.model.Stroke
 import com.folio.notes.model.StrokePoint
 import com.folio.notes.model.TextAnnotation
@@ -41,14 +46,22 @@ data class EditorUiState(
     val eraserRadius: Float = 22f,
     val penWidthPresets: List<Float> = listOf(2.5f, 4.5f, 8.5f),
     val highlighterWidthPresets: List<Float> = listOf(18f, 28f, 42f),
+    val penSettings: PenSettings = PenSettings(),
+    val activeShapeType: ShapeType = ShapeType.RECTANGLE,
+    val shapeFillEnabled: Boolean = false,
+    val selectedShapeId: String? = null,
     val stylusOnlyMode: Boolean = false,
     val selectedStrokeIds: Set<String> = emptySet(),
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
-    val zoomPercent: Int = 100
+    val zoomPercent: Int = 100,
+    val statusBanner: String? = null
 ) {
     val currentPage: NotePage?
         get() = notebook?.pages?.getOrNull(currentPageIndex)
+
+    val selectedShape: ShapeAnnotation?
+        get() = currentPage?.shapes?.find { it.id == selectedShapeId }
 
     val activeColorArgb: Long
         get() = if (activeTool == DrawingTool.HIGHLIGHTER) highlighterColorArgb else penColorArgb
@@ -77,16 +90,19 @@ class NotebookEditorViewModel(
         _uiState.value = EditorUiState(
             notebook = nb,
             currentPageIndex = 0,
-            stylusOnlyMode = snapshot.stylusOnlyMode
+            stylusOnlyMode = snapshot.stylusOnlyMode,
+            penSettings = snapshot.penSettings
         )
     }
 
     fun selectTool(tool: DrawingTool) {
         _uiState.update { state ->
-            val keepSelection = tool == DrawingTool.LASSO
+            val keepStrokeSelection = tool == DrawingTool.LASSO
+            val keepShapeSelection = tool == DrawingTool.SHAPES
             state.copy(
                 activeTool = tool,
-                selectedStrokeIds = if (keepSelection) state.selectedStrokeIds else emptySet()
+                selectedStrokeIds = if (keepStrokeSelection) state.selectedStrokeIds else emptySet(),
+                selectedShapeId = if (keepShapeSelection) state.selectedShapeId else null
             )
         }
     }
@@ -111,6 +127,38 @@ class NotebookEditorViewModel(
         }
     }
 
+    fun updatePenSettings(transform: (PenSettings) -> PenSettings) {
+        val next = transform(_uiState.value.penSettings)
+        _uiState.update { it.copy(penSettings = next) }
+        viewModelScope.launch {
+            repository.setPenSettings(next)
+        }
+    }
+
+    fun selectShapeType(type: ShapeType) {
+        _uiState.update {
+            it.copy(
+                activeTool = DrawingTool.SHAPES,
+                activeShapeType = type,
+                selectedStrokeIds = emptySet(),
+                selectedShapeId = null
+            )
+        }
+    }
+
+    fun toggleShapeFill() {
+        val nextFill = !_uiState.value.shapeFillEnabled
+        val selectedId = _uiState.value.selectedShapeId
+        _uiState.update { it.copy(shapeFillEnabled = nextFill) }
+        if (selectedId != null) {
+            val shape = _uiState.value.selectedShape ?: return
+            val updated = shape.copy(
+                fillColorArgb = if (nextFill) shape.strokeColorArgb else null
+            )
+            updateShape(updated, recordUndo = true)
+        }
+    }
+
     fun toggleStylusOnlyMode() {
         val next = !_uiState.value.stylusOnlyMode
         _uiState.update { it.copy(stylusOnlyMode = next) }
@@ -123,11 +171,78 @@ class NotebookEditorViewModel(
         _uiState.update { it.copy(zoomPercent = percent.coerceIn(50, 400)) }
     }
 
+    fun clearStatusBanner() {
+        _uiState.update { it.copy(statusBanner = null) }
+    }
+
+    fun showStatusBanner(message: String) {
+        _uiState.update { it.copy(statusBanner = message) }
+    }
+
     fun commitStroke(stroke: Stroke) {
         if (stroke.points.isEmpty()) return
         mutateCurrentPage(recordUndo = true) { page ->
             page.copy(strokes = page.strokes + stroke)
         }
+    }
+
+    fun commitShape(shape: ShapeAnnotation, selectAfterCommit: Boolean = true) {
+        mutateCurrentPage(recordUndo = true) { page ->
+            page.copy(shapes = page.shapes + shape)
+        }
+        if (selectAfterCommit) {
+            _uiState.update { it.copy(selectedShapeId = shape.id) }
+        }
+    }
+
+    fun selectShape(shapeId: String?) {
+        _uiState.update { it.copy(selectedShapeId = shapeId) }
+    }
+
+    fun updateShape(shape: ShapeAnnotation, recordUndo: Boolean) {
+        mutateCurrentPage(recordUndo = recordUndo) { page ->
+            page.copy(
+                shapes = page.shapes.map { existing ->
+                    if (existing.id == shape.id) shape else existing
+                }
+            )
+        }
+    }
+
+    fun recolorSelectedShape(colorArgb: Long) {
+        val shape = _uiState.value.selectedShape ?: return
+        val updated = shape.copy(
+            strokeColorArgb = colorArgb,
+            fillColorArgb = if (shape.fillColorArgb != null) colorArgb else null
+        )
+        updateShape(updated, recordUndo = true)
+    }
+
+    fun setSelectedShapeLineStyle(style: LineStyle) {
+        val shape = _uiState.value.selectedShape ?: return
+        updateShape(shape.copy(lineStyle = style), recordUndo = true)
+    }
+
+    fun toggleSelectedShapeFill() {
+        val shape = _uiState.value.selectedShape ?: return
+        val nextFill = if (shape.fillColorArgb == null) shape.strokeColorArgb else null
+        _uiState.update { it.copy(shapeFillEnabled = nextFill != null) }
+        updateShape(shape.copy(fillColorArgb = nextFill), recordUndo = true)
+    }
+
+    fun duplicateSelectedShape() {
+        val shape = _uiState.value.selectedShape ?: return
+        val duplicated = ShapeGeometry.translateShape(shape, 36f, 36f)
+            .copy(id = UUID.randomUUID().toString())
+        commitShape(duplicated, selectAfterCommit = true)
+    }
+
+    fun deleteSelectedShape() {
+        val selectedId = _uiState.value.selectedShapeId ?: return
+        mutateCurrentPage(recordUndo = true) { page ->
+            page.copy(shapes = page.shapes.filterNot { it.id == selectedId })
+        }
+        _uiState.update { it.copy(selectedShapeId = null) }
     }
 
     fun eraseAt(x: Float, y: Float, precisionMode: Boolean, recordUndoIfFirst: Boolean): Boolean {
@@ -149,12 +264,42 @@ class NotebookEditorViewModel(
             rebuilt
         } else {
             val filtered = page.strokes.filterNot { HitTester.hitTestStroke(it, x, y, radius) }
-            if (filtered.size == page.strokes.size) return false
-            filtered
+            val filteredShapes = page.shapes.filterNot { ShapeGeometry.hitTestShape(it, x, y, radius) }
+            if (filtered.size == page.strokes.size && filteredShapes.size == page.shapes.size) {
+                return false
+            }
+            mutateCurrentPage(recordUndo = recordUndoIfFirst) { current ->
+                current.copy(strokes = filtered, shapes = filteredShapes)
+            }
+            return true
         }
 
         mutateCurrentPage(recordUndo = recordUndoIfFirst) { current ->
             current.copy(strokes = newStrokes)
+        }
+        return true
+    }
+
+    fun eraseByScribble(scribblePoints: List<StrokePoint>): Boolean {
+        val page = _uiState.value.currentPage ?: return false
+        if (scribblePoints.isEmpty()) return false
+
+        val survivingStrokes = page.strokes.filterNot { stroke ->
+            scribblePoints.any { pt -> HitTester.hitTestStroke(stroke, pt.x, pt.y, 16f) }
+        }
+        val survivingShapes = page.shapes.filterNot { shape ->
+            ShapeGeometry.hitTestShapeByStroke(shape, scribblePoints)
+        }
+
+        val removedCount = (page.strokes.size - survivingStrokes.size) +
+            (page.shapes.size - survivingShapes.size)
+        if (removedCount <= 0) return false
+
+        mutateCurrentPage(recordUndo = true) { current ->
+            current.copy(strokes = survivingStrokes, shapes = survivingShapes)
+        }
+        _uiState.update {
+            it.copy(statusBanner = "Scribble erased $removedCount ${if (removedCount == 1) "item" else "items"}")
         }
         return true
     }
@@ -166,7 +311,7 @@ class NotebookEditorViewModel(
     }
 
     fun clearSelection() {
-        _uiState.update { it.copy(selectedStrokeIds = emptySet()) }
+        _uiState.update { it.copy(selectedStrokeIds = emptySet(), selectedShapeId = null) }
     }
 
     fun translateSelectedStrokes(dx: Float, dy: Float) {
@@ -228,11 +373,11 @@ class NotebookEditorViewModel(
 
     fun clearCurrentPage() {
         val page = _uiState.value.currentPage ?: return
-        if (page.strokes.isEmpty() && page.textAnnotations.isEmpty()) return
+        if (page.strokes.isEmpty() && page.shapes.isEmpty() && page.textAnnotations.isEmpty()) return
         mutateCurrentPage(recordUndo = true) { current ->
-            current.copy(strokes = emptyList(), textAnnotations = emptyList())
+            current.copy(strokes = emptyList(), shapes = emptyList(), textAnnotations = emptyList())
         }
-        _uiState.update { it.copy(selectedStrokeIds = emptySet()) }
+        _uiState.update { it.copy(selectedStrokeIds = emptySet(), selectedShapeId = null) }
     }
 
     fun undo() {
@@ -282,6 +427,7 @@ class NotebookEditorViewModel(
             it.copy(
                 currentPageIndex = clamped,
                 selectedStrokeIds = emptySet(),
+                selectedShapeId = null,
                 canUndo = history.undoStack.isNotEmpty(),
                 canRedo = history.redoStack.isNotEmpty()
             )
@@ -311,12 +457,26 @@ class NotebookEditorViewModel(
         applyNotebookUpdate(nb.copy(pages = updatedPages), insertIndex, clearSelection = true)
     }
 
+    fun appendImportedPdfPages(pages: List<NotePage>) {
+        if (pages.isEmpty()) return
+        val nb = _uiState.value.notebook ?: return
+        val insertIndex = (_uiState.value.currentPageIndex + 1).coerceAtMost(nb.pages.size)
+        val updatedPages = nb.pages.toMutableList().apply {
+            addAll(insertIndex, pages)
+        }
+        applyNotebookUpdate(nb.copy(pages = updatedPages), insertIndex, clearSelection = true)
+        _uiState.update {
+            it.copy(statusBanner = "Imported ${pages.size} PDF ${if (pages.size == 1) "page" else "pages"}")
+        }
+    }
+
     fun duplicatePage(pageIndex: Int) {
         val nb = _uiState.value.notebook ?: return
         val source = nb.pages.getOrNull(pageIndex) ?: return
         val duplicated = source.copy(
             id = UUID.randomUUID().toString(),
             strokes = source.strokes.map { it.copy(id = UUID.randomUUID().toString()) },
+            shapes = source.shapes.map { it.copy(id = UUID.randomUUID().toString()) },
             textAnnotations = source.textAnnotations.map { it.copy(id = UUID.randomUUID().toString()) }
         )
         val insertIndex = pageIndex + 1
@@ -327,7 +487,6 @@ class NotebookEditorViewModel(
     fun deletePage(pageIndex: Int) {
         val nb = _uiState.value.notebook ?: return
         if (nb.pages.size <= 1) {
-            // Reset single remaining page instead of deleting the notebook's only page
             clearCurrentPage()
             return
         }
@@ -426,6 +585,7 @@ class NotebookEditorViewModel(
                 notebook = updatedNotebook,
                 currentPageIndex = nextPageIndex,
                 selectedStrokeIds = if (clearSelection) emptySet() else state.selectedStrokeIds,
+                selectedShapeId = if (clearSelection) null else state.selectedShapeId,
                 canUndo = history.undoStack.isNotEmpty(),
                 canRedo = history.redoStack.isNotEmpty()
             )

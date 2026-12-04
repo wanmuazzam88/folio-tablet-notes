@@ -2,6 +2,9 @@ package com.folio.notes.model
 
 import kotlinx.serialization.Serializable
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 const val DEFAULT_PAGE_WIDTH = 1000f
 const val DEFAULT_PAGE_HEIGHT = 1414f
@@ -17,13 +20,113 @@ enum class AppThemeMode(val displayName: String) {
 enum class DrawingTool(val displayName: String) {
     FOUNTAIN_PEN("Fountain Pen"),
     BALLPOINT_PEN("Ballpoint"),
+    PENCIL("Pencil"),
     HIGHLIGHTER("Highlighter"),
+    SHAPES("Shapes"),
     STROKE_ERASER("Stroke Eraser"),
     PRECISION_ERASER("Precision Eraser"),
     LASSO("Lasso Select"),
+    AI_SELECT("Ask Gemini"),
     TEXT("Text Note"),
     PAN("Hand / Pan")
 }
+
+@Serializable
+enum class LineStyle(val displayName: String) {
+    SOLID("Solid"),
+    DASHED("Dashed"),
+    DOTTED("Dotted")
+}
+
+@Serializable
+enum class HighlighterLineMode(val displayName: String) {
+    FREEHAND("Freehand"),
+    HOLD_TO_STRAIGHT("Hold to Straighten"),
+    ALWAYS_STRAIGHT("Always Straight")
+}
+
+@Serializable
+data class PenSettings(
+    val holdToDrawShape: Boolean = true,
+    val scribbleToErase: Boolean = true,
+    val stabilization: Float = 0.35f,
+    val lineStyle: LineStyle = LineStyle.SOLID,
+    val highlighterLineMode: HighlighterLineMode = HighlighterLineMode.HOLD_TO_STRAIGHT
+)
+
+@Serializable
+enum class ShapeCategory(val displayName: String) {
+    BASIC("Basic"),
+    GEOMETRY_3D("3D Solids"),
+    MATH("Math & Graphs")
+}
+
+@Serializable
+enum class ShapeType(
+    val displayName: String,
+    val category: ShapeCategory,
+    val supportsControlPoint: Boolean = false
+) {
+    // Basic 2D shapes
+    LINE("Line", ShapeCategory.BASIC, true),
+    ARROW("Arrow", ShapeCategory.BASIC, true),
+    DOUBLE_ARROW("Double Arrow", ShapeCategory.BASIC, true),
+    RECTANGLE("Rectangle", ShapeCategory.BASIC),
+    ROUNDED_RECT("Rounded Box", ShapeCategory.BASIC, true),
+    ELLIPSE("Circle / Oval", ShapeCategory.BASIC),
+    TRIANGLE("Triangle", ShapeCategory.BASIC, true),
+    RIGHT_TRIANGLE("Right Triangle", ShapeCategory.BASIC),
+    DIAMOND("Diamond", ShapeCategory.BASIC),
+    PENTAGON("Pentagon", ShapeCategory.BASIC),
+    HEXAGON("Hexagon", ShapeCategory.BASIC),
+    STAR("Star", ShapeCategory.BASIC),
+
+    // 3D Geometry solids
+    CUBE("Cube", ShapeCategory.GEOMETRY_3D, true),
+    CYLINDER("Cylinder", ShapeCategory.GEOMETRY_3D, true),
+    CONE("Cone", ShapeCategory.GEOMETRY_3D),
+    SPHERE("Sphere", ShapeCategory.GEOMETRY_3D),
+    PYRAMID("Pyramid", ShapeCategory.GEOMETRY_3D, true),
+
+    // Advanced Math & Graphs
+    AXES_2D("XY Axes", ShapeCategory.MATH),
+    AXES_3D("XYZ 3D Axes", ShapeCategory.MATH),
+    NUMBER_LINE("Number Line", ShapeCategory.MATH),
+    PARABOLA("Parabola", ShapeCategory.MATH, true),
+    SINE_WAVE("Sine Wave", ShapeCategory.MATH, true),
+    ANGLE_ARC("Angle Arc", ShapeCategory.MATH, true),
+    VENN_DIAGRAM("Venn Diagram", ShapeCategory.MATH)
+}
+
+@Serializable
+data class ShapeAnnotation(
+    val id: String = UUID.randomUUID().toString(),
+    val type: ShapeType = ShapeType.RECTANGLE,
+    val startX: Float,
+    val startY: Float,
+    val endX: Float,
+    val endY: Float,
+    val controlParam: Float = 0.5f,
+    val strokeColorArgb: Long = 0xFF2C2621,
+    val fillColorArgb: Long? = null,
+    val strokeWidth: Float = 4f,
+    val lineStyle: LineStyle = LineStyle.SOLID
+) {
+    val left: Float get() = min(startX, endX)
+    val top: Float get() = min(startY, endY)
+    val right: Float get() = max(startX, endX)
+    val bottom: Float get() = max(startY, endY)
+    val width: Float get() = abs(endX - startX)
+    val height: Float get() = abs(endY - startY)
+    val isLinear: Boolean
+        get() = type == ShapeType.LINE || type == ShapeType.ARROW || type == ShapeType.DOUBLE_ARROW
+}
+
+@Serializable
+data class PdfBackgroundRef(
+    val pdfAssetPath: String,
+    val pageIndex: Int
+)
 
 @Serializable
 enum class PaperTemplate(val displayName: String, val subtitle: String) {
@@ -104,6 +207,7 @@ data class Stroke(
     val colorArgb: Long = 0xFF2C2621,
     val baseWidth: Float = 4.5f,
     val alpha: Float = 1f,
+    val lineStyle: LineStyle = LineStyle.SOLID,
     val points: List<StrokePoint> = emptyList()
 )
 
@@ -124,7 +228,9 @@ data class NotePage(
     val height: Float = DEFAULT_PAGE_HEIGHT,
     val template: PaperTemplate = PaperTemplate.RULED,
     val paperTone: PaperTone = PaperTone.WARM_IVORY,
+    val pdfBackground: PdfBackgroundRef? = null,
     val strokes: List<Stroke> = emptyList(),
+    val shapes: List<ShapeAnnotation> = emptyList(),
     val textAnnotations: List<TextAnnotation> = emptyList()
 )
 
@@ -154,6 +260,7 @@ data class LibrarySnapshot(
     val version: Int = 1,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val stylusOnlyMode: Boolean = false,
+    val penSettings: PenSettings = PenSettings(),
     val folders: List<Folder> = emptyList(),
     val notebooks: List<Notebook> = emptyList()
 )
