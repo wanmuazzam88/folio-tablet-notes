@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.AddComment
@@ -553,7 +554,10 @@ fun GeminiSettingsDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     text = "Enter your Google Gemini API key from aistudio.google.com/apikey. It is saved privately on your tablet.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -588,7 +592,7 @@ fun GeminiSettingsDialog(
                     color = folioColors.inkMuted
                 )
 
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     GeminiModelOption.entries.forEach { option ->
                         val active = modelId == option.modelId
                         Surface(
@@ -618,6 +622,14 @@ fun GeminiSettingsDialog(
                         }
                     }
                 }
+
+                OutlinedTextField(
+                    value = modelId,
+                    onValueChange = { modelId = it },
+                    label = { Text("Model ID (or custom)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         },
         confirmButton = {

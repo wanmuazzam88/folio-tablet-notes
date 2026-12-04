@@ -10,26 +10,31 @@ enum class GeminiModelOption(
     val displayName: String,
     val subtitle: String
 ) {
-    GEMINI_2_5_FLASH(
-        modelId = "gemini-2.5-flash",
-        displayName = "Gemini 2.5 Flash",
-        subtitle = "Fast & smart for everyday study (Recommended)"
+    GEMINI_3_5_FLASH_LITE(
+        modelId = "gemini-3.5-flash-lite",
+        displayName = "Gemini 3.5 Flash-Lite",
+        subtitle = "Fastest & free-tier friendly (Recommended)"
     ),
-    GEMINI_2_5_PRO(
-        modelId = "gemini-2.5-pro",
-        displayName = "Gemini 2.5 Pro",
-        subtitle = "Deep reasoning for complex math & proofs"
+    GEMINI_3_6_FLASH(
+        modelId = "gemini-3.6-flash",
+        displayName = "Gemini 3.6 Flash",
+        subtitle = "Balanced multimodal speed & intelligence"
     ),
-    GEMINI_2_0_FLASH(
-        modelId = "gemini-2.0-flash",
-        displayName = "Gemini 2.0 Flash",
-        subtitle = "Lightweight fallback model"
+    GEMINI_3_8_FLASH(
+        modelId = "gemini-3.8-flash",
+        displayName = "Gemini 3.8 Flash",
+        subtitle = "Strongest Flash for complex math & diagrams"
+    ),
+    GEMINI_4_HYDROGEN(
+        modelId = "gemini-4-hydrogen",
+        displayName = "Gemini 4 Hydrogen",
+        subtitle = "Gemini 4 reasoning for study & document analysis"
     )
 }
 
 data class GeminiSettings(
     val apiKey: String = "",
-    val modelId: String = GeminiModelOption.GEMINI_2_5_FLASH.modelId
+    val modelId: String = GeminiModelOption.GEMINI_3_5_FLASH_LITE.modelId
 ) {
     val isConfigured: Boolean get() = apiKey.isNotBlank()
 
@@ -45,7 +50,7 @@ interface GeminiSettingsStore {
 
 /**
  * Stores the user's Gemini API key privately in on-device SharedPreferences.
- * Never written to folio_library.json or synced to repository files.
+ * Automatically migrates deprecated v2.x model IDs to Gemini 3.5 Flash-Lite.
  */
 class SharedPrefsGeminiSettingsStore(context: Context) : GeminiSettingsStore {
 
@@ -56,7 +61,7 @@ class SharedPrefsGeminiSettingsStore(context: Context) : GeminiSettingsStore {
 
     override fun saveSettings(apiKey: String, modelId: String) {
         val cleanKey = apiKey.trim()
-        val cleanModel = modelId.trim().ifEmpty { GeminiModelOption.GEMINI_2_5_FLASH.modelId }
+        val cleanModel = modelId.trim().ifEmpty { GeminiModelOption.GEMINI_3_5_FLASH_LITE.modelId }
         prefs.edit()
             .putString(KEY_API_KEY, cleanKey)
             .putString(KEY_MODEL_ID, cleanModel)
@@ -70,10 +75,17 @@ class SharedPrefsGeminiSettingsStore(context: Context) : GeminiSettingsStore {
     }
 
     private fun readFromPrefs(): GeminiSettings {
+        val rawModel = prefs.getString(KEY_MODEL_ID, GeminiModelOption.GEMINI_3_5_FLASH_LITE.modelId)
+            ?: GeminiModelOption.GEMINI_3_5_FLASH_LITE.modelId
+        val migratedModel = if (rawModel in DEPRECATED_MODELS) {
+            prefs.edit().putString(KEY_MODEL_ID, GeminiModelOption.GEMINI_3_5_FLASH_LITE.modelId).apply()
+            GeminiModelOption.GEMINI_3_5_FLASH_LITE.modelId
+        } else {
+            rawModel
+        }
         return GeminiSettings(
             apiKey = prefs.getString(KEY_API_KEY, "").orEmpty(),
-            modelId = prefs.getString(KEY_MODEL_ID, GeminiModelOption.GEMINI_2_5_FLASH.modelId)
-                ?: GeminiModelOption.GEMINI_2_5_FLASH.modelId
+            modelId = migratedModel
         )
     }
 
@@ -81,6 +93,7 @@ class SharedPrefsGeminiSettingsStore(context: Context) : GeminiSettingsStore {
         const val PREFS_NAME = "folio_gemini_prefs"
         const val KEY_API_KEY = "gemini_api_key"
         const val KEY_MODEL_ID = "gemini_model_id"
+        val DEPRECATED_MODELS = setOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash")
     }
 }
 
@@ -94,7 +107,7 @@ class InMemoryGeminiSettingsStore(
     override fun saveSettings(apiKey: String, modelId: String) {
         _settingsFlow.value = GeminiSettings(
             apiKey = apiKey.trim(),
-            modelId = modelId.trim().ifEmpty { GeminiModelOption.GEMINI_2_5_FLASH.modelId }
+            modelId = modelId.trim().ifEmpty { GeminiModelOption.GEMINI_3_5_FLASH_LITE.modelId }
         )
     }
 

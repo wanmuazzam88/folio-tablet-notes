@@ -519,7 +519,7 @@ class FeatureScreenshotsTest {
         )
 
         val geminiStore = InMemoryGeminiSettingsStore(
-            GeminiSettings(apiKey = "demo-configured-key", modelId = "gemini-2.5-flash")
+            GeminiSettings(apiKey = "demo-configured-key", modelId = "gemini-3.5-flash-lite")
         )
         val region = PageRegionRect(72f, 195f, 410f, 345f)
         val capturedCrop = runBlocking {
