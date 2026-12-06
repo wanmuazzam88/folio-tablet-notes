@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.Add
@@ -254,6 +255,7 @@ fun PageOverviewDialog(
     onDismiss: () -> Unit,
     onSelectPage: (Int) -> Unit,
     onAddPage: () -> Unit,
+    onInsertPageAt: (Int) -> Unit = {},
     onDuplicatePage: (Int) -> Unit,
     onDeletePage: (Int) -> Unit,
     onMovePage: (Int, Int) -> Unit
@@ -286,7 +288,7 @@ fun PageOverviewDialog(
                             style = MaterialTheme.typography.headlineSmall
                         )
                         Text(
-                            text = "Tap a page to jump, reorder, duplicate, or add new sheets",
+                            text = "Tap a page to jump, insert between pages, reorder, or duplicate",
                             style = MaterialTheme.typography.bodyMedium,
                             color = folioColors.inkMuted
                         )
@@ -384,7 +386,7 @@ fun PageOverviewDialog(
                                     IconButton(
                                         onClick = { onMovePage(index, index - 1) },
                                         enabled = index > 0,
-                                        modifier = Modifier.size(30.dp)
+                                        modifier = Modifier.size(28.dp)
                                     ) {
                                         Icon(
                                             Icons.AutoMirrored.Rounded.ArrowBack,
@@ -395,7 +397,7 @@ fun PageOverviewDialog(
                                     IconButton(
                                         onClick = { onMovePage(index, index + 1) },
                                         enabled = index < pages.lastIndex,
-                                        modifier = Modifier.size(30.dp)
+                                        modifier = Modifier.size(28.dp)
                                     ) {
                                         Icon(
                                             Icons.AutoMirrored.Rounded.ArrowForward,
@@ -404,8 +406,19 @@ fun PageOverviewDialog(
                                         )
                                     }
                                     IconButton(
+                                        onClick = { onInsertPageAt(index + 1) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Outlined.NoteAdd,
+                                            contentDescription = "Insert page after Page ${index + 1}",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    IconButton(
                                         onClick = { onDuplicatePage(index) },
-                                        modifier = Modifier.size(30.dp)
+                                        modifier = Modifier.size(28.dp)
                                     ) {
                                         Icon(
                                             Icons.Outlined.ContentCopy,
@@ -415,7 +428,7 @@ fun PageOverviewDialog(
                                     }
                                     IconButton(
                                         onClick = { onDeletePage(index) },
-                                        modifier = Modifier.size(30.dp)
+                                        modifier = Modifier.size(28.dp)
                                     ) {
                                         Icon(
                                             Icons.Outlined.DeleteOutline,

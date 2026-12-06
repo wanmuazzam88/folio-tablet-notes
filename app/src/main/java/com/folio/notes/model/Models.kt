@@ -17,6 +17,12 @@ enum class AppThemeMode(val displayName: String) {
 }
 
 @Serializable
+enum class PageScrollMode(val displayName: String) {
+    SINGLE_PAGE("Single Page"),
+    VERTICAL_SCROLL("Vertical Scroll")
+}
+
+@Serializable
 enum class DrawingTool(val displayName: String) {
     FOUNTAIN_PEN("Fountain Pen"),
     BALLPOINT_PEN("Ballpoint"),
@@ -260,6 +266,7 @@ data class LibrarySnapshot(
     val version: Int = 1,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val stylusOnlyMode: Boolean = false,
+    val pageScrollMode: PageScrollMode = PageScrollMode.SINGLE_PAGE,
     val penSettings: PenSettings = PenSettings(),
     val folders: List<Folder> = emptyList(),
     val notebooks: List<Notebook> = emptyList()

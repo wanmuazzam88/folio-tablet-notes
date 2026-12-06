@@ -47,6 +47,8 @@ import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material.icons.outlined.ViewCarousel
+import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -76,6 +78,7 @@ import com.folio.notes.model.DrawingTool
 import com.folio.notes.model.HighlighterLineMode
 import com.folio.notes.model.InkPalettes
 import com.folio.notes.model.LineStyle
+import com.folio.notes.model.PageScrollMode
 import com.folio.notes.model.PenSettings
 import com.folio.notes.ui.theme.LocalFolioColors
 import com.folio.notes.viewmodel.EditorUiState
@@ -93,9 +96,12 @@ fun EditorTopToolbar(
     onOpenShapePicker: () -> Unit,
     onToggleShapeFill: () -> Unit,
     onToggleStylusOnly: () -> Unit,
+    onToggleScrollMode: () -> Unit,
     onOpenPageOverview: () -> Unit,
     onOpenTemplatePicker: () -> Unit,
     onAddPage: () -> Unit,
+    onInsertPageBefore: () -> Unit = {},
+    onAddPageAtEnd: () -> Unit = {},
     onImportPdfPages: () -> Unit,
     onOpenExport: () -> Unit,
     onClearPage: () -> Unit,
@@ -107,6 +113,7 @@ fun EditorTopToolbar(
     val folioColors = LocalFolioColors.current
     val notebook = state.notebook
     var showSmartPenMenu by remember { mutableStateOf(initialPenSettingsExpanded) }
+    var showAddPageMenu by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
 
     val isPenLikeTool = state.activeTool in setOf(
@@ -257,12 +264,46 @@ fun EditorTopToolbar(
                         )
                     }
 
-                    IconButton(onClick = onAddPage) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.NoteAdd,
-                            contentDescription = "Add new page",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
+                    Box {
+                        IconButton(onClick = { showAddPageMenu = true }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.NoteAdd,
+                                contentDescription = "Insert or add page",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        val totalPages = notebook?.pages?.size ?: 1
+                        val currentNum = state.currentPageIndex + 1
+                        DropdownMenu(
+                            expanded = showAddPageMenu,
+                            onDismissRequest = { showAddPageMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Insert Page After (as Page ${currentNum + 1})") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.NoteAdd, null) },
+                                onClick = {
+                                    showAddPageMenu = false
+                                    onAddPage()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Insert Page Before (as Page $currentNum)") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.NoteAdd, null) },
+                                onClick = {
+                                    showAddPageMenu = false
+                                    onInsertPageBefore()
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Add Page at End (Page ${totalPages + 1})") },
+                                leadingIcon = { Icon(Icons.Outlined.Description, null) },
+                                onClick = {
+                                    showAddPageMenu = false
+                                    onAddPageAtEnd()
+                                }
+                            )
+                        }
                     }
 
                     IconButton(onClick = onOpenExport) {
@@ -285,6 +326,25 @@ fun EditorTopToolbar(
                             expanded = showMoreMenu,
                             onDismissRequest = { showMoreMenu = false }
                         ) {
+                            val isVertical = state.pageScrollMode == PageScrollMode.VERTICAL_SCROLL
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (isVertical) "Switch to Single Page"
+                                        else "Switch to Vertical Scroll"
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        if (isVertical) Icons.Outlined.ViewCarousel else Icons.Outlined.ViewDay,
+                                        null
+                                    )
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onToggleScrollMode()
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("Import PDF Pages…") },
                                 leadingIcon = { Icon(Icons.Outlined.UploadFile, null) },

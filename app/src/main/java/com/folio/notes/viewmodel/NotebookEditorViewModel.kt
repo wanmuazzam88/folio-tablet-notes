@@ -13,6 +13,7 @@ import com.folio.notes.model.InkPalettes
 import com.folio.notes.model.LineStyle
 import com.folio.notes.model.NotePage
 import com.folio.notes.model.Notebook
+import com.folio.notes.model.PageScrollMode
 import com.folio.notes.model.PaperTemplate
 import com.folio.notes.model.PaperTone
 import com.folio.notes.model.PenSettings
@@ -51,6 +52,8 @@ data class EditorUiState(
     val shapeFillEnabled: Boolean = false,
     val selectedShapeId: String? = null,
     val stylusOnlyMode: Boolean = false,
+    val pageScrollMode: PageScrollMode = PageScrollMode.SINGLE_PAGE,
+    val scrollToPageSignal: Int = 0,
     val selectedStrokeIds: Set<String> = emptySet(),
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
@@ -91,6 +94,7 @@ class NotebookEditorViewModel(
             notebook = nb,
             currentPageIndex = 0,
             stylusOnlyMode = snapshot.stylusOnlyMode,
+            pageScrollMode = snapshot.pageScrollMode,
             penSettings = snapshot.penSettings
         )
     }
@@ -164,6 +168,28 @@ class NotebookEditorViewModel(
         _uiState.update { it.copy(stylusOnlyMode = next) }
         viewModelScope.launch {
             repository.setStylusOnlyMode(next)
+        }
+    }
+
+    fun togglePageScrollMode() {
+        val next = if (_uiState.value.pageScrollMode == PageScrollMode.SINGLE_PAGE) {
+            PageScrollMode.VERTICAL_SCROLL
+        } else {
+            PageScrollMode.SINGLE_PAGE
+        }
+        setPageScrollMode(next)
+    }
+
+    fun setPageScrollMode(mode: PageScrollMode) {
+        _uiState.update {
+            it.copy(
+                pageScrollMode = mode,
+                scrollToPageSignal = it.scrollToPageSignal + 1,
+                statusBanner = "Switched to ${mode.displayName}"
+            )
+        }
+        viewModelScope.launch {
+            repository.setPageScrollMode(mode)
         }
     }
 
@@ -426,10 +452,58 @@ class NotebookEditorViewModel(
         _uiState.update {
             it.copy(
                 currentPageIndex = clamped,
+                scrollToPageSignal = it.scrollToPageSignal + 1,
                 selectedStrokeIds = emptySet(),
                 selectedShapeId = null,
                 canUndo = history.undoStack.isNotEmpty(),
                 canRedo = history.redoStack.isNotEmpty()
+            )
+        }
+    }
+
+    /**
+     * Updates active page index as the user scrolls or starts writing on another page
+     * in Vertical Scroll mode without jumping the viewport.
+     */
+    fun setActivePageQuietly(index: Int) {
+        val nb = _uiState.value.notebook ?: return
+        val clamped = index.coerceIn(0, (nb.pages.size - 1).coerceAtLeast(0))
+        if (clamped == _uiState.value.currentPageIndex) return
+        val targetPage = nb.pages.getOrNull(clamped)
+        val history = targetPage?.let { pageHistories[it.id] } ?: PageHistory()
+        _uiState.update {
+            it.copy(
+                currentPageIndex = clamped,
+                selectedStrokeIds = emptySet(),
+                selectedShapeId = null,
+                canUndo = history.undoStack.isNotEmpty(),
+                canRedo = history.redoStack.isNotEmpty()
+            )
+        }
+    }
+
+    fun insertPageAt(
+        index: Int,
+        template: PaperTemplate? = null,
+        paperTone: PaperTone? = null
+    ) {
+        val nb = _uiState.value.notebook ?: return
+        val clampedIndex = index.coerceIn(0, nb.pages.size)
+        val referencePage = nb.pages.getOrNull((clampedIndex - 1).coerceAtLeast(0))
+            ?: _uiState.value.currentPage
+        val newPage = NotePage(
+            id = UUID.randomUUID().toString(),
+            width = referencePage?.width ?: DEFAULT_PAGE_WIDTH,
+            height = referencePage?.height ?: DEFAULT_PAGE_HEIGHT,
+            template = template ?: referencePage?.template ?: nb.defaultTemplate,
+            paperTone = paperTone ?: referencePage?.paperTone ?: nb.defaultPaperTone
+        )
+        val updatedPages = nb.pages.toMutableList().apply { add(clampedIndex, newPage) }
+        applyNotebookUpdate(nb.copy(pages = updatedPages), clampedIndex, clearSelection = true)
+        _uiState.update {
+            it.copy(
+                scrollToPageSignal = it.scrollToPageSignal + 1,
+                statusBanner = "Inserted Page ${clampedIndex + 1}"
             )
         }
     }
@@ -440,21 +514,12 @@ class NotebookEditorViewModel(
         insertAfterCurrent: Boolean = true
     ) {
         val nb = _uiState.value.notebook ?: return
-        val current = _uiState.value.currentPage
-        val newPage = NotePage(
-            id = UUID.randomUUID().toString(),
-            width = current?.width ?: DEFAULT_PAGE_WIDTH,
-            height = current?.height ?: DEFAULT_PAGE_HEIGHT,
-            template = template ?: current?.template ?: nb.defaultTemplate,
-            paperTone = paperTone ?: current?.paperTone ?: nb.defaultPaperTone
-        )
         val insertIndex = if (insertAfterCurrent) {
             (_uiState.value.currentPageIndex + 1).coerceAtMost(nb.pages.size)
         } else {
             nb.pages.size
         }
-        val updatedPages = nb.pages.toMutableList().apply { add(insertIndex, newPage) }
-        applyNotebookUpdate(nb.copy(pages = updatedPages), insertIndex, clearSelection = true)
+        insertPageAt(insertIndex, template = template, paperTone = paperTone)
     }
 
     fun appendImportedPdfPages(pages: List<NotePage>) {
@@ -466,7 +531,10 @@ class NotebookEditorViewModel(
         }
         applyNotebookUpdate(nb.copy(pages = updatedPages), insertIndex, clearSelection = true)
         _uiState.update {
-            it.copy(statusBanner = "Imported ${pages.size} PDF ${if (pages.size == 1) "page" else "pages"}")
+            it.copy(
+                scrollToPageSignal = it.scrollToPageSignal + 1,
+                statusBanner = "Imported ${pages.size} PDF ${if (pages.size == 1) "page" else "pages"}"
+            )
         }
     }
 

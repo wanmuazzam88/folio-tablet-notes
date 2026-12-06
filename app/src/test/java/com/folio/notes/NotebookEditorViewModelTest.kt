@@ -4,6 +4,7 @@ import com.folio.notes.data.FileNotebookRepository
 import com.folio.notes.model.DrawingTool
 import com.folio.notes.model.LineStyle
 import com.folio.notes.model.NotebookCover
+import com.folio.notes.model.PageScrollMode
 import com.folio.notes.model.PaperTemplate
 import com.folio.notes.model.PaperTone
 import com.folio.notes.model.ShapeAnnotation
@@ -211,5 +212,81 @@ class NotebookEditorViewModelTest {
         vm.undo()
         advanceUntilIdle()
         assertEquals(1, vm.uiState.value.currentPage?.shapes?.size)
+    }
+
+    @Test
+    fun pageScrollModeTogglesAndPersists() = runTest {
+        val repo = FileNotebookRepository(
+            File(tempFolder.root, "scroll_mode_test.json"),
+            ioDispatcher = testDispatcher,
+            seedIfMissing = false
+        )
+        repo.load()
+        val nb = repo.createNotebook(
+            title = "Scrollable",
+            cover = NotebookCover.TERRACOTTA,
+            template = PaperTemplate.RULED,
+            paperTone = PaperTone.WARM_IVORY,
+            folderId = null
+        )
+
+        val vm = NotebookEditorViewModel(nb.id, repo)
+        vm.addPage()
+        advanceUntilIdle()
+        assertEquals(PageScrollMode.SINGLE_PAGE, vm.uiState.value.pageScrollMode)
+
+        vm.togglePageScrollMode()
+        advanceUntilIdle()
+        assertEquals(PageScrollMode.VERTICAL_SCROLL, vm.uiState.value.pageScrollMode)
+        assertEquals(PageScrollMode.VERTICAL_SCROLL, repo.libraryState.value.pageScrollMode)
+
+        val signalBefore = vm.uiState.value.scrollToPageSignal
+        vm.setActivePageQuietly(0)
+        assertEquals(0, vm.uiState.value.currentPageIndex)
+        assertEquals(signalBefore, vm.uiState.value.scrollToPageSignal)
+    }
+
+    @Test
+    fun insertPageAtInsertsBetweenExistingPagesAndSelectsIt() = runTest {
+        val repo = FileNotebookRepository(
+            File(tempFolder.root, "insert_between_test.json"),
+            ioDispatcher = testDispatcher,
+            seedIfMissing = false
+        )
+        repo.load()
+        val nb = repo.createNotebook(
+            title = "Insert Between",
+            cover = NotebookCover.INDIGO,
+            template = PaperTemplate.RULED,
+            paperTone = PaperTone.WARM_IVORY,
+            folderId = null
+        )
+
+        val vm = NotebookEditorViewModel(nb.id, repo)
+        val firstPageId = vm.uiState.value.notebook!!.pages[0].id
+        vm.addPage(template = PaperTemplate.GRID)
+        advanceUntilIdle()
+        val secondPageId = vm.uiState.value.notebook!!.pages[1].id
+
+        // Insert a new page between Page 1 (index 0) and Page 2 (index 1)
+        vm.insertPageAt(1, template = PaperTemplate.DOTTED)
+        advanceUntilIdle()
+
+        val pages = vm.uiState.value.notebook!!.pages
+        assertEquals(3, pages.size)
+        assertEquals(firstPageId, pages[0].id)
+        assertEquals(PaperTemplate.DOTTED, pages[1].template)
+        assertEquals(secondPageId, pages[2].id)
+        assertEquals(1, vm.uiState.value.currentPageIndex)
+        assertEquals("Inserted Page 2", vm.uiState.value.statusBanner)
+
+        // Insert before Page 1 (index 0)
+        vm.insertPageAt(0, template = PaperTemplate.BLANK)
+        advanceUntilIdle()
+        val updatedPages = vm.uiState.value.notebook!!.pages
+        assertEquals(4, updatedPages.size)
+        assertEquals(PaperTemplate.BLANK, updatedPages[0].template)
+        assertEquals(firstPageId, updatedPages[1].id)
+        assertEquals(0, vm.uiState.value.currentPageIndex)
     }
 }

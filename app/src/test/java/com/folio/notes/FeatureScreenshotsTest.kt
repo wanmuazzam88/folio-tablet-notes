@@ -18,6 +18,7 @@ import com.folio.notes.model.AppThemeMode
 import com.folio.notes.model.DrawingTool
 import com.folio.notes.model.LineStyle
 import com.folio.notes.model.NotebookCover
+import com.folio.notes.model.PageScrollMode
 import com.folio.notes.model.PaperTemplate
 import com.folio.notes.model.PaperTone
 import com.folio.notes.model.ShapeAnnotation
@@ -556,5 +557,23 @@ class FeatureScreenshotsTest {
             }
         }
         captureWindow("13_gemini_magic_select.png")
+    }
+
+    @Test
+    fun capture14_VerticalScrollMode() {
+        val repo = createSeededRepo("vertical_scroll", AppThemeMode.LIGHT)
+        val vm = NotebookEditorViewModel("nb-welcome", repo)
+        vm.setPageScrollMode(PageScrollMode.VERTICAL_SCROLL)
+
+        composeRule.setContent {
+            FolioTheme(themeMode = AppThemeMode.LIGHT) {
+                NotebookEditorScreen(
+                    viewModel = vm,
+                    onBack = {},
+                    onCycleTheme = {}
+                )
+            }
+        }
+        captureWindow("14_vertical_scroll_mode.png")
     }
 }

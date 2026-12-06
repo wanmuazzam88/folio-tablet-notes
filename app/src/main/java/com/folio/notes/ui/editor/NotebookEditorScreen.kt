@@ -31,6 +31,8 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.FormatColorFill
+import androidx.compose.material.icons.outlined.ViewCarousel
+import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +72,7 @@ import com.folio.notes.data.PdfImporter
 import com.folio.notes.export.PdfExporter
 import com.folio.notes.model.InkPalettes
 import com.folio.notes.model.LineStyle
+import com.folio.notes.model.PageScrollMode
 import com.folio.notes.ui.theme.LocalFolioColors
 import com.folio.notes.viewmodel.NotebookEditorViewModel
 import kotlinx.coroutines.launch
@@ -233,9 +236,12 @@ fun NotebookEditorScreen(
                 onOpenShapePicker = { showShapePicker = true },
                 onToggleShapeFill = viewModel::toggleShapeFill,
                 onToggleStylusOnly = viewModel::toggleStylusOnlyMode,
+                onToggleScrollMode = viewModel::togglePageScrollMode,
                 onOpenPageOverview = { showPageOverview = true },
                 onOpenTemplatePicker = { showTemplatePicker = true },
                 onAddPage = { viewModel.addPage() },
+                onInsertPageBefore = { viewModel.insertPageAt(state.currentPageIndex) },
+                onAddPageAtEnd = { viewModel.insertPageAt(notebook?.pages?.size ?: 0) },
                 onImportPdfPages = { importPdfPagesLauncher.launch(arrayOf("application/pdf")) },
                 onOpenExport = { showExportDialog = true },
                 onClearPage = viewModel::clearCurrentPage,
@@ -256,10 +262,13 @@ fun NotebookEditorScreen(
                     .weight(1f)
                     .fillMaxHeight()
             ) {
-                if (currentPage != null) {
+                if (notebook != null && notebook.pages.isNotEmpty()) {
                     DrawingCanvas(
                         filesDir = context.filesDir,
-                        page = currentPage,
+                        pages = notebook.pages,
+                        currentPageIndex = state.currentPageIndex,
+                        scrollMode = state.pageScrollMode,
+                        scrollToPageSignal = state.scrollToPageSignal,
                         activeTool = state.activeTool,
                         activeColorArgb = state.activeColorArgb,
                         activeStrokeWidth = state.activeStrokeWidth,
@@ -272,6 +281,7 @@ fun NotebookEditorScreen(
                         selectedShapeId = state.selectedShapeId,
                         aiHighlightRegion = aiRegion,
                         resetViewportSignal = resetViewportSignal,
+                        onActivePageChanged = viewModel::setActivePageQuietly,
                         onCommitStroke = viewModel::commitStroke,
                         onCommitShape = viewModel::commitShape,
                         onSelectShape = viewModel::selectShape,
@@ -567,6 +577,52 @@ fun NotebookEditorScreen(
                                     tint = MaterialTheme.colorScheme.primary
                                 )
                             }
+
+                            val isVerticalScroll = state.pageScrollMode == PageScrollMode.VERTICAL_SCROLL
+                            Surface(
+                                onClick = viewModel::togglePageScrollMode,
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isVerticalScroll) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    Color.Transparent
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isVerticalScroll) MaterialTheme.colorScheme.primary else folioColors.divider
+                                ),
+                                modifier = Modifier.padding(start = 4.dp, end = 4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isVerticalScroll) {
+                                            Icons.Outlined.ViewDay
+                                        } else {
+                                            Icons.Outlined.ViewCarousel
+                                        },
+                                        contentDescription = "Toggle scroll mode",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = if (isVerticalScroll) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            folioColors.inkMuted
+                                        }
+                                    )
+                                    Text(
+                                        text = if (isVerticalScroll) "Scroll" else "Page",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isVerticalScroll) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -644,6 +700,7 @@ fun NotebookEditorScreen(
             onDismiss = { showPageOverview = false },
             onSelectPage = viewModel::goToPage,
             onAddPage = { viewModel.addPage() },
+            onInsertPageAt = { index -> viewModel.insertPageAt(index) },
             onDuplicatePage = viewModel::duplicatePage,
             onDeletePage = viewModel::deletePage,
             onMovePage = viewModel::movePage

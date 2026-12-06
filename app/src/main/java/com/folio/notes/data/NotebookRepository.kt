@@ -6,6 +6,7 @@ import com.folio.notes.model.LibrarySnapshot
 import com.folio.notes.model.NotePage
 import com.folio.notes.model.Notebook
 import com.folio.notes.model.NotebookCover
+import com.folio.notes.model.PageScrollMode
 import com.folio.notes.model.PaperTemplate
 import com.folio.notes.model.PaperTone
 import com.folio.notes.model.PenSettings
@@ -53,6 +54,7 @@ interface NotebookRepository {
 
     suspend fun setThemeMode(mode: AppThemeMode)
     suspend fun setStylusOnlyMode(enabled: Boolean)
+    suspend fun setPageScrollMode(mode: PageScrollMode)
     suspend fun setPenSettings(settings: PenSettings)
 }
 
@@ -257,6 +259,12 @@ class FileNotebookRepository(
     override suspend fun setStylusOnlyMode(enabled: Boolean) {
         mutateAndPersist { snapshot ->
             snapshot.copy(stylusOnlyMode = enabled)
+        }
+    }
+
+    override suspend fun setPageScrollMode(mode: PageScrollMode) {
+        mutateAndPersist { snapshot ->
+            snapshot.copy(pageScrollMode = mode)
         }
     }
 

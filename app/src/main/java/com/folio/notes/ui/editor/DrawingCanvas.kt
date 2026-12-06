@@ -9,6 +9,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -23,6 +24,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -45,6 +47,7 @@ import com.folio.notes.data.PdfPageBitmapCache
 import com.folio.notes.model.DrawingTool
 import com.folio.notes.model.HighlighterLineMode
 import com.folio.notes.model.NotePage
+import com.folio.notes.model.PageScrollMode
 import com.folio.notes.model.PenSettings
 import com.folio.notes.model.ShapeAnnotation
 import com.folio.notes.model.ShapeType
@@ -61,8 +64,20 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+private const val VERTICAL_PAGE_GAP = 44f
+
+private data class VerticalPageLayout(
+    val index: Int,
+    val page: NotePage,
+    val left: Float,
+    val top: Float
+) {
+    val bottom: Float get() = top + page.height
+}
+
 /**
  * Interactive tablet paper canvas supporting:
+ * - Single Page and Continuous Vertical Scroll modes
  * - Pressure & velocity Fountain Pen, Ballpoint, Textured Pencil, Highlighter
  * - Smart Ink: Stabilization, Hold-to-Draw shape snapping, Scribble-to-Erase
  * - 2D/3D/Math Shapes tool with interactive corner & orange control handles
@@ -73,7 +88,10 @@ import kotlin.math.roundToInt
 @Composable
 fun DrawingCanvas(
     filesDir: File,
-    page: NotePage,
+    pages: List<NotePage>,
+    currentPageIndex: Int,
+    scrollMode: PageScrollMode,
+    scrollToPageSignal: Int,
     activeTool: DrawingTool,
     activeColorArgb: Long,
     activeStrokeWidth: Float,
@@ -86,6 +104,7 @@ fun DrawingCanvas(
     selectedShapeId: String?,
     aiHighlightRegion: PageRegionRect?,
     resetViewportSignal: Int,
+    onActivePageChanged: (Int) -> Unit,
     onCommitStroke: (Stroke) -> Unit,
     onCommitShape: (ShapeAnnotation, Boolean) -> Unit,
     onSelectShape: (String?) -> Unit,
@@ -104,44 +123,159 @@ fun DrawingCanvas(
     val folioColors = LocalFolioColors.current
     val haptic = LocalHapticFeedback.current
 
+    val safeCurrentIndex = currentPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+    val activePage = pages.getOrNull(safeCurrentIndex) ?: return
+
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
-    var userScale by remember(page.id) { mutableFloatStateOf(1f) }
-    var userPan by remember(page.id) { mutableStateOf(Offset.Zero) }
+    var userScale by remember(scrollMode) { mutableFloatStateOf(1f) }
+    var userPan by remember(scrollMode) { mutableStateOf(Offset.Zero) }
 
-    // Load PDF page background bitmap asynchronously when present
-    var pdfImageBitmap by remember(page.id, page.pdfBackground) {
-        mutableStateOf<ImageBitmap?>(null)
-    }
-    LaunchedEffect(page.id, page.pdfBackground) {
-        val ref = page.pdfBackground
-        pdfImageBitmap = if (ref != null) {
-            PdfPageBitmapCache.renderPage(filesDir, ref, targetWidth = 1400)?.asImageBitmap()
-        } else {
-            null
-        }
-    }
-
-    LaunchedEffect(resetViewportSignal) {
-        if (resetViewportSignal > 0) {
+    // Reset zoom/pan when changing pages in SINGLE_PAGE mode
+    LaunchedEffect(activePage.id, scrollMode) {
+        if (scrollMode == PageScrollMode.SINGLE_PAGE) {
             userScale = 1f
             userPan = Offset.Zero
             onZoomChanged(100)
         }
     }
 
-    // Live in-progress drawing/shape/AI selection states
-    var activeStroke by remember(page.id) { mutableStateOf<Stroke?>(null) }
-    var activeStrokeVersion by remember(page.id) { mutableIntStateOf(0) }
-    var liveSnappedShape by remember(page.id) { mutableStateOf<ShapeAnnotation?>(null) }
-    var draftShape by remember(page.id) { mutableStateOf<ShapeAnnotation?>(null) }
-    var liveModifiedShape by remember(page.id) { mutableStateOf<ShapeAnnotation?>(null) }
-    var draftAiRect by remember(page.id) { mutableStateOf<PageRegionRect?>(null) }
-    var lassoPolygon by remember(page.id) { mutableStateOf<List<StrokePoint>>(emptyList()) }
-    var selectionDragOffset by remember(page.id) { mutableStateOf(Offset.Zero) }
-    var eraserCursorPagePos by remember(page.id) { mutableStateOf<Offset?>(null) }
+    // Build vertical document layout for VERTICAL_SCROLL mode
+    val maxPageWidth = remember(pages) {
+        pages.maxOfOrNull { it.width }?.coerceAtLeast(100f) ?: 1000f
+    }
+    val verticalLayouts = remember(pages, maxPageWidth) {
+        var cursorY = 0f
+        pages.mapIndexed { idx, p ->
+            val layout = VerticalPageLayout(
+                index = idx,
+                page = p,
+                left = (maxPageWidth - p.width) * 0.5f,
+                top = cursorY
+            )
+            cursorY += p.height + VERTICAL_PAGE_GAP
+            layout
+        }
+    }
+    val totalDocHeight = remember(verticalLayouts) {
+        verticalLayouts.lastOrNull()?.bottom ?: 1414f
+    }
+
+    // Cache loaded PDF bitmaps for visible pages
+    val pdfBitmaps = remember { mutableStateMapOf<String, ImageBitmap>() }
+    LaunchedEffect(pages, safeCurrentIndex, scrollMode) {
+        val indicesToLoad = if (scrollMode == PageScrollMode.VERTICAL_SCROLL) {
+            ((safeCurrentIndex - 2).coerceAtLeast(0)..(safeCurrentIndex + 2).coerceAtMost(pages.lastIndex))
+        } else {
+            safeCurrentIndex..safeCurrentIndex
+        }
+        for (idx in indicesToLoad) {
+            val ref = pages.getOrNull(idx)?.pdfBackground ?: continue
+            val key = "${ref.pdfAssetPath}#${ref.pageIndex}"
+            if (!pdfBitmaps.containsKey(key)) {
+                PdfPageBitmapCache.renderPage(filesDir, ref, targetWidth = 1400)?.let { bmp ->
+                    pdfBitmaps[key] = bmp.asImageBitmap()
+                }
+            }
+        }
+    }
+
+    // Base fit scale
+    val singleBaseFit = remember(viewportSize, activePage.width, activePage.height) {
+        if (viewportSize.width == 0 || viewportSize.height == 0) {
+            Triple(1f, 0f, 0f)
+        } else {
+            val padding = 40f
+            val availW = (viewportSize.width - padding * 2f).coerceAtLeast(100f)
+            val availH = (viewportSize.height - padding * 2f).coerceAtLeast(100f)
+            val scale = min(availW / activePage.width, availH / activePage.height)
+            val offsetX = (viewportSize.width - activePage.width * scale) * 0.5f
+            val offsetY = (viewportSize.height - activePage.height * scale) * 0.5f
+            Triple(scale, offsetX, offsetY)
+        }
+    }
+
+    val verticalBaseScale = remember(viewportSize, maxPageWidth, pages.firstOrNull()?.height) {
+        if (viewportSize.width == 0 || viewportSize.height == 0) {
+            1f
+        } else {
+            val firstH = pages.firstOrNull()?.height ?: 1414f
+            val widthScale = (viewportSize.width - 72f).coerceAtLeast(100f) / maxPageWidth
+            val comfortHeightScale = (viewportSize.height * 0.88f) / firstH
+            min(widthScale, comfortHeightScale).coerceAtLeast(0.15f)
+        }
+    }
+
+    val totalScale = if (scrollMode == PageScrollMode.VERTICAL_SCROLL) {
+        verticalBaseScale * userScale
+    } else {
+        singleBaseFit.first * userScale
+    }
+
+    fun clampVerticalPan(pan: Offset, scale: Float): Offset {
+        if (viewportSize.width == 0 || viewportSize.height == 0) return pan
+        val scaledDocH = totalDocHeight * scale
+        val minY = -(scaledDocH - viewportSize.height + 160f).coerceAtLeast(0f)
+        val clampedY = pan.y.coerceIn(minY, 0f)
+        val extraW = ((maxPageWidth * scale) - viewportSize.width + 80f).coerceAtLeast(0f)
+        val clampedX = pan.x.coerceIn(-extraW * 0.5f, extraW * 0.5f)
+        return Offset(clampedX, clampedY)
+    }
+
+    val docOriginX = if (scrollMode == PageScrollMode.VERTICAL_SCROLL) {
+        (viewportSize.width - maxPageWidth * totalScale) * 0.5f + userPan.x
+    } else {
+        singleBaseFit.second + userPan.x + (activePage.width * singleBaseFit.first * (1f - userScale) * 0.5f)
+    }
+    val docOriginY = if (scrollMode == PageScrollMode.VERTICAL_SCROLL) {
+        28f + userPan.y
+    } else {
+        singleBaseFit.third + userPan.y + (activePage.height * singleBaseFit.first * (1f - userScale) * 0.5f)
+    }
+
+    // Scroll to target page when user explicitly navigates (<, >, +, Page Overview, or switches scroll mode)
+    LaunchedEffect(scrollToPageSignal, scrollMode, viewportSize) {
+        if (scrollMode == PageScrollMode.VERTICAL_SCROLL && viewportSize.height > 0 && scrollToPageSignal > 0) {
+            val targetTop = verticalLayouts.getOrNull(safeCurrentIndex)?.top ?: 0f
+            userPan = clampVerticalPan(Offset(userPan.x, -targetTop * totalScale), totalScale)
+        }
+    }
+
+    // Reset zoom & pan on "Fit Page"
+    LaunchedEffect(resetViewportSignal) {
+        if (resetViewportSignal > 0) {
+            userScale = 1f
+            userPan = if (scrollMode == PageScrollMode.VERTICAL_SCROLL) {
+                val targetTop = verticalLayouts.getOrNull(safeCurrentIndex)?.top ?: 0f
+                clampVerticalPan(Offset(0f, -targetTop * verticalBaseScale), verticalBaseScale)
+            } else {
+                Offset.Zero
+            }
+            onZoomChanged(100)
+        }
+    }
+
+    // Live in-progress drawing/shape/AI selection states (tagged with target page ID)
+    var activeStroke by remember { mutableStateOf<Stroke?>(null) }
+    var activeStrokePageId by remember { mutableStateOf<String?>(null) }
+    var activeStrokeVersion by remember { mutableIntStateOf(0) }
+    var liveSnappedShape by remember { mutableStateOf<ShapeAnnotation?>(null) }
+    var draftShape by remember { mutableStateOf<ShapeAnnotation?>(null) }
+    var liveModifiedShape by remember { mutableStateOf<ShapeAnnotation?>(null) }
+    var draftAiRect by remember { mutableStateOf<PageRegionRect?>(null) }
+    var lassoPolygon by remember { mutableStateOf<List<StrokePoint>>(emptyList()) }
+    var selectionDragOffset by remember { mutableStateOf(Offset.Zero) }
+    var eraserCursorPagePos by remember { mutableStateOf<Offset?>(null) }
+    var gestureTargetPageId by remember { mutableStateOf<String?>(null) }
 
     // Keep latest state references for pointerInput
-    val latestPage by rememberUpdatedState(page)
+    val latestPages by rememberUpdatedState(pages)
+    val latestCurrentIndex by rememberUpdatedState(safeCurrentIndex)
+    val latestScrollMode by rememberUpdatedState(scrollMode)
+    val latestLayouts by rememberUpdatedState(verticalLayouts)
+    val latestViewportSize by rememberUpdatedState(viewportSize)
+    val latestTotalScale by rememberUpdatedState(totalScale)
+    val latestOriginX by rememberUpdatedState(docOriginX)
+    val latestOriginY by rememberUpdatedState(docOriginY)
     val latestTool by rememberUpdatedState(activeTool)
     val latestColor by rememberUpdatedState(activeColorArgb)
     val latestWidth by rememberUpdatedState(activeStrokeWidth)
@@ -153,29 +287,7 @@ fun DrawingCanvas(
     val latestSelectedShapeId by rememberUpdatedState(selectedShapeId)
     val latestHaptic by rememberUpdatedState(haptic)
 
-    val baseFit = remember(viewportSize, page.width, page.height) {
-        if (viewportSize.width == 0 || viewportSize.height == 0) {
-            Triple(1f, 0f, 0f)
-        } else {
-            val padding = 40f
-            val availW = (viewportSize.width - padding * 2f).coerceAtLeast(100f)
-            val availH = (viewportSize.height - padding * 2f).coerceAtLeast(100f)
-            val scale = min(availW / page.width, availH / page.height)
-            val offsetX = (viewportSize.width - page.width * scale) * 0.5f
-            val offsetY = (viewportSize.height - page.height * scale) * 0.5f
-            Triple(scale, offsetX, offsetY)
-        }
-    }
-
-    val totalScale = baseFit.first * userScale
-    val pageOriginX = baseFit.second + userPan.x + (page.width * baseFit.first * (1f - userScale) * 0.5f)
-    val pageOriginY = baseFit.third + userPan.y + (page.height * baseFit.first * (1f - userScale) * 0.5f)
-
-    val latestTotalScale by rememberUpdatedState(totalScale)
-    val latestOriginX by rememberUpdatedState(pageOriginX)
-    val latestOriginY by rememberUpdatedState(pageOriginY)
-
-    fun screenToPage(screenPos: Offset): Offset {
+    fun screenToDoc(screenPos: Offset): Offset {
         val s = latestTotalScale.coerceAtLeast(0.01f)
         return Offset(
             x = (screenPos.x - latestOriginX) / s,
@@ -183,18 +295,60 @@ fun DrawingCanvas(
         )
     }
 
+    fun resolvePageAndLocalPos(screenPos: Offset): Pair<Int, Offset> {
+        val docPos = screenToDoc(screenPos)
+        if (latestScrollMode == PageScrollMode.SINGLE_PAGE) {
+            return latestCurrentIndex to docPos
+        }
+        val layouts = latestLayouts
+        val matched = layouts.firstOrNull { layout ->
+            docPos.y >= layout.top - VERTICAL_PAGE_GAP * 0.5f &&
+                docPos.y <= layout.bottom + VERTICAL_PAGE_GAP * 0.5f
+        } ?: layouts.minByOrNull { layout ->
+            val center = (layout.top + layout.bottom) * 0.5f
+            abs(docPos.y - center)
+        }
+        return if (matched != null) {
+            matched.index to Offset(docPos.x - matched.left, docPos.y - matched.top)
+        } else {
+            latestCurrentIndex to docPos
+        }
+    }
+
+    fun pageLocalPosForIndex(screenPos: Offset, pageIdx: Int): Offset {
+        val docPos = screenToDoc(screenPos)
+        if (latestScrollMode == PageScrollMode.SINGLE_PAGE) return docPos
+        val layout = latestLayouts.getOrNull(pageIdx) ?: return docPos
+        return Offset(docPos.x - layout.left, docPos.y - layout.top)
+    }
+
+    fun syncVisiblePageOnScroll(currentOriginY: Float, currentScale: Float) {
+        if (latestScrollMode != PageScrollMode.VERTICAL_SCROLL) return
+        val vh = latestViewportSize.height
+        if (vh <= 0) return
+        val centerDocY = (vh * 0.42f - currentOriginY) / currentScale.coerceAtLeast(0.01f)
+        val matched = latestLayouts.firstOrNull {
+            centerDocY >= it.top - VERTICAL_PAGE_GAP * 0.5f &&
+                centerDocY <= it.bottom + VERTICAL_PAGE_GAP * 0.5f
+        } ?: return
+        if (matched.index != latestCurrentIndex) {
+            onActivePageChanged(matched.index)
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(folioColors.desk)
             .onSizeChanged { viewportSize = it }
-            .pointerInput(page.id) {
+            .pointerInput(scrollMode, pages.size) {
                 awaitPointerEventScope {
                     var inMultiTouch = false
                     var prevMultiCentroid = Offset.Zero
                     var prevMultiSpan = 0f
 
                     var mode = GestureMode.NONE
+                    var gesturePageIdx = latestCurrentIndex
                     var drawingToolInGesture = DrawingTool.FOUNTAIN_PEN
                     var activePoints = mutableListOf<StrokePoint>()
                     var lastSignificantMoveMs = 0L
@@ -263,7 +417,7 @@ fun DrawingCanvas(
 
                         val pressed = event.changes.filter { it.pressed }
 
-                        // Two-finger pinch-to-zoom & pan
+                        // Two-finger pinch-to-zoom & pan / continuous scroll
                         if (pressed.size >= 2) {
                             if (mode == GestureMode.DRAWING && activePoints.size <= 4 && !hasSnappedInGesture) {
                                 activeStroke = null
@@ -301,8 +455,20 @@ fun DrawingCanvas(
                                 val panDelta = centroid - prevMultiCentroid
 
                                 userScale = nextScale
-                                userPan += panDelta
+                                val nextTotalScale = if (latestScrollMode == PageScrollMode.VERTICAL_SCROLL) {
+                                    verticalBaseScale * nextScale
+                                } else {
+                                    singleBaseFit.first * nextScale
+                                }
+                                userPan = if (latestScrollMode == PageScrollMode.VERTICAL_SCROLL) {
+                                    clampVerticalPan(userPan + panDelta, nextTotalScale)
+                                } else {
+                                    userPan + panDelta
+                                }
                                 onZoomChanged((nextScale * 100f).toInt())
+                                if (latestScrollMode == PageScrollMode.VERTICAL_SCROLL) {
+                                    syncVisiblePageOnScroll(28f + userPan.y, nextTotalScale)
+                                }
 
                                 prevMultiCentroid = centroid
                                 prevMultiSpan = span
@@ -348,6 +514,7 @@ fun DrawingCanvas(
                                         }
                                     }
                                     activeStroke = null
+                                    activeStrokePageId = null
                                     liveSnappedShape = null
                                     activePoints.clear()
                                     hasSnappedInGesture = false
@@ -399,13 +566,13 @@ fun DrawingCanvas(
                                 }
                                 else -> Unit
                             }
+                            gestureTargetPageId = null
                             mode = GestureMode.NONE
                             continue
                         }
 
                         val change = pressed.first()
                         val screenPos = change.position
-                        val pagePos = screenToPage(screenPos)
                         val isStylus = change.type == PointerType.Stylus
                         val isHardwareEraser = change.type == PointerType.Eraser
                         val isTouch = change.type == PointerType.Touch
@@ -420,16 +587,26 @@ fun DrawingCanvas(
                                 else -> latestTool
                             }
 
-                            when (effectiveTool) {
-                                DrawingTool.PAN -> {
-                                    mode = GestureMode.PANNING
-                                    lastPanScreenPos = screenPos
-                                }
+                            if (effectiveTool == DrawingTool.PAN) {
+                                mode = GestureMode.PANNING
+                                lastPanScreenPos = screenPos
+                                change.consume()
+                                continue
+                            }
 
+                            val (hitPageIdx, pagePos) = resolvePageAndLocalPos(screenPos)
+                            val targetPage = latestPages.getOrNull(hitPageIdx) ?: continue
+                            gesturePageIdx = hitPageIdx
+                            gestureTargetPageId = targetPage.id
+                            if (hitPageIdx != latestCurrentIndex) {
+                                onActivePageChanged(hitPageIdx)
+                            }
+
+                            when (effectiveTool) {
                                 DrawingTool.TEXT -> {
                                     mode = GestureMode.TEXT_TAP
-                                    if (pagePos.x in 0f..latestPage.width &&
-                                        pagePos.y in 0f..latestPage.height
+                                    if (pagePos.x in 0f..targetPage.width &&
+                                        pagePos.y in 0f..targetPage.height
                                     ) {
                                         onTapForText(pagePos.x, pagePos.y)
                                     }
@@ -437,14 +614,14 @@ fun DrawingCanvas(
 
                                 DrawingTool.AI_SELECT -> {
                                     mode = GestureMode.AI_REGION_DRAG
-                                    val cx = pagePos.x.coerceIn(0f, latestPage.width)
-                                    val cy = pagePos.y.coerceIn(0f, latestPage.height)
+                                    val cx = pagePos.x.coerceIn(0f, targetPage.width)
+                                    val cy = pagePos.y.coerceIn(0f, targetPage.height)
                                     aiDragOrigin = Offset(cx, cy)
                                     draftAiRect = PageRegionRect(cx, cy, cx, cy)
                                 }
 
                                 DrawingTool.SHAPES -> {
-                                    val currentSelected = latestPage.shapes.find {
+                                    val currentSelected = targetPage.shapes.find {
                                         it.id == latestSelectedShapeId
                                     }
                                     val hitRadius = (24f / latestTotalScale.coerceAtLeast(0.25f))
@@ -458,7 +635,7 @@ fun DrawingCanvas(
                                         activeHandleKind = hitHandle.kind
                                         liveModifiedShape = currentSelected
                                     } else {
-                                        val hitShape = latestPage.shapes.lastOrNull { shape ->
+                                        val hitShape = targetPage.shapes.lastOrNull { shape ->
                                             ShapeGeometry.hitTestShape(shape, pagePos.x, pagePos.y, tolerance = 14f)
                                         }
                                         if (hitShape != null) {
@@ -469,12 +646,12 @@ fun DrawingCanvas(
                                             liveModifiedShape = hitShape
                                         } else {
                                             onSelectShape(null)
-                                            if (pagePos.x in -30f..(latestPage.width + 30f) &&
-                                                pagePos.y in -30f..(latestPage.height + 30f)
+                                            if (pagePos.x in -30f..(targetPage.width + 30f) &&
+                                                pagePos.y in -30f..(targetPage.height + 30f)
                                             ) {
                                                 mode = GestureMode.SHAPE_CREATE
-                                                val sx = pagePos.x.coerceIn(0f, latestPage.width)
-                                                val sy = pagePos.y.coerceIn(0f, latestPage.height)
+                                                val sx = pagePos.x.coerceIn(0f, targetPage.width)
+                                                val sy = pagePos.y.coerceIn(0f, targetPage.height)
                                                 shapeOrigin = Offset(sx, sy)
                                                 draftShape = ShapeAnnotation(
                                                     id = UUID.randomUUID().toString(),
@@ -503,7 +680,7 @@ fun DrawingCanvas(
                                 }
 
                                 DrawingTool.LASSO -> {
-                                    val selectedStrokes = latestPage.strokes.filter {
+                                    val selectedStrokes = targetPage.strokes.filter {
                                         it.id in latestSelectedIds
                                     }
                                     val selBounds = HitTester.combinedBounds(selectedStrokes)?.expanded(18f)
@@ -522,15 +699,15 @@ fun DrawingCanvas(
                                 DrawingTool.BALLPOINT_PEN,
                                 DrawingTool.PENCIL,
                                 DrawingTool.HIGHLIGHTER -> {
-                                    if (pagePos.x in -30f..(latestPage.width + 30f) &&
-                                        pagePos.y in -30f..(latestPage.height + 30f)
+                                    if (pagePos.x in -30f..(targetPage.width + 30f) &&
+                                        pagePos.y in -30f..(targetPage.height + 30f)
                                     ) {
                                         mode = GestureMode.DRAWING
                                         drawingToolInGesture = effectiveTool
                                         hasSnappedInGesture = false
                                         liveSnappedShape = null
-                                        val clampedX = pagePos.x.coerceIn(0f, latestPage.width)
-                                        val clampedY = pagePos.y.coerceIn(0f, latestPage.height)
+                                        val clampedX = pagePos.x.coerceIn(0f, targetPage.width)
+                                        val clampedY = pagePos.y.coerceIn(0f, targetPage.height)
                                         holdAnchor = Offset(clampedX, clampedY)
                                         lastSignificantMoveMs = System.currentTimeMillis()
                                         val pressure = if (isStylus) {
@@ -545,6 +722,7 @@ fun DrawingCanvas(
                                             timestamp = change.uptimeMillis
                                         )
                                         activePoints = mutableListOf(firstPt)
+                                        activeStrokePageId = targetPage.id
                                         activeStroke = Stroke(
                                             id = UUID.randomUUID().toString(),
                                             tool = effectiveTool,
@@ -557,27 +735,38 @@ fun DrawingCanvas(
                                         activeStrokeVersion++
                                     }
                                 }
+
+                                DrawingTool.PAN -> Unit
                             }
                             change.consume()
                         } else {
                             // Continue current gesture
+                            val targetPage = latestPages.getOrNull(gesturePageIdx)
+                            val pagePos = pageLocalPosForIndex(screenPos, gesturePageIdx)
+
                             when (mode) {
                                 GestureMode.PANNING -> {
                                     val delta = screenPos - lastPanScreenPos
-                                    userPan += delta
+                                    userPan = if (latestScrollMode == PageScrollMode.VERTICAL_SCROLL) {
+                                        clampVerticalPan(userPan + delta, latestTotalScale)
+                                    } else {
+                                        userPan + delta
+                                    }
                                     lastPanScreenPos = screenPos
+                                    if (latestScrollMode == PageScrollMode.VERTICAL_SCROLL) {
+                                        syncVisiblePageOnScroll(28f + userPan.y, latestTotalScale)
+                                    }
                                 }
 
-                                GestureMode.DRAWING -> {
-                                    val clampedX = pagePos.x.coerceIn(0f, latestPage.width)
-                                    val clampedY = pagePos.y.coerceIn(0f, latestPage.height)
+                                GestureMode.DRAWING -> if (targetPage != null) {
+                                    val clampedX = pagePos.x.coerceIn(0f, targetPage.width)
+                                    val clampedY = pagePos.y.coerceIn(0f, targetPage.height)
                                     val pressure = if (isStylus) {
                                         change.pressure.coerceIn(0.08f, 1f)
                                     } else {
                                         0.55f
                                     }
 
-                                    // Update hold timer whenever pointer moves significantly
                                     val distFromAnchor = hypot(
                                         (clampedX - holdAnchor.x).toDouble(),
                                         (clampedY - holdAnchor.y).toDouble()
@@ -635,9 +824,9 @@ fun DrawingCanvas(
                                     }
                                 }
 
-                                GestureMode.SHAPE_CREATE -> {
-                                    val cx = pagePos.x.coerceIn(0f, latestPage.width)
-                                    val cy = pagePos.y.coerceIn(0f, latestPage.height)
+                                GestureMode.SHAPE_CREATE -> if (targetPage != null) {
+                                    val cx = pagePos.x.coerceIn(0f, targetPage.width)
+                                    val cy = pagePos.y.coerceIn(0f, targetPage.height)
                                     val currentDraft = draftShape
                                     if (currentDraft != null) {
                                         draftShape = if (currentDraft.isLinear) {
@@ -659,12 +848,12 @@ fun DrawingCanvas(
                                     }
                                 }
 
-                                GestureMode.SHAPE_HANDLE_DRAG -> {
+                                GestureMode.SHAPE_HANDLE_DRAG -> if (targetPage != null) {
                                     val baseShape = activeEditingShape
                                     val kind = activeHandleKind
                                     if (baseShape != null && kind != null) {
-                                        val cx = pagePos.x.coerceIn(0f, latestPage.width)
-                                        val cy = pagePos.y.coerceIn(0f, latestPage.height)
+                                        val cx = pagePos.x.coerceIn(0f, targetPage.width)
+                                        val cy = pagePos.y.coerceIn(0f, targetPage.height)
                                         liveModifiedShape = ShapeGeometry.applyHandleDrag(baseShape, kind, cx, cy)
                                     }
                                 }
@@ -678,9 +867,9 @@ fun DrawingCanvas(
                                     }
                                 }
 
-                                GestureMode.AI_REGION_DRAG -> {
-                                    val cx = pagePos.x.coerceIn(0f, latestPage.width)
-                                    val cy = pagePos.y.coerceIn(0f, latestPage.height)
+                                GestureMode.AI_REGION_DRAG -> if (targetPage != null) {
+                                    val cx = pagePos.x.coerceIn(0f, targetPage.width)
+                                    val cy = pagePos.y.coerceIn(0f, targetPage.height)
                                     draftAiRect = PageRegionRect(
                                         left = min(aiDragOrigin.x, cx),
                                         top = min(aiDragOrigin.y, cy),
@@ -741,178 +930,256 @@ fun DrawingCanvas(
             val tick = currentStrokeVersion
 
             withTransform({
-                translate(left = pageOriginX, top = pageOriginY)
+                translate(left = docOriginX, top = docOriginY)
                 scale(scaleX = totalScale, scaleY = totalScale, pivot = Offset.Zero)
             }) {
-                // Soft tactile page drop shadow on desk
-                drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.08f),
-                    topLeft = Offset(5f, 10f),
-                    size = Size(page.width, page.height),
-                    cornerRadius = CornerRadius(6f, 6f)
-                )
-                drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.04f),
-                    topLeft = Offset(2f, 4f),
-                    size = Size(page.width, page.height),
-                    cornerRadius = CornerRadius(6f, 6f)
-                )
-
-                // Paper background: Imported PDF page or Paper template
-                val pdfImg = pdfImageBitmap
-                if (pdfImg != null) {
-                    drawImage(
-                        image = pdfImg,
-                        dstOffset = IntOffset.Zero,
-                        dstSize = IntSize(page.width.roundToInt(), page.height.roundToInt())
+                if (scrollMode == PageScrollMode.SINGLE_PAGE) {
+                    val pdfImg = activePage.pdfBackground?.let {
+                        pdfBitmaps["${it.pdfAssetPath}#${it.pageIndex}"]
+                    }
+                    drawSinglePageSheet(
+                        page = activePage,
+                        pdfImageBitmap = pdfImg,
+                        isCurrentPage = true,
+                        userScale = userScale,
+                        eraserRadius = eraserRadius,
+                        selectedStrokeIds = selectedStrokeIds,
+                        selectedShapeId = selectedShapeId,
+                        selectionDragOffset = selectionDragOffset,
+                        liveStroke = liveStroke,
+                        liveSnapped = liveSnapped,
+                        activeDraftShape = activeDraftShape,
+                        activeModifiedShape = activeModifiedShape,
+                        lassoPolygon = lassoPolygon,
+                        activeAiBox = activeAiBox,
+                        eraserCursorPagePos = eraserCursorPagePos
                     )
                 } else {
-                    PaperTemplateRenderer.drawComposeTemplate(
-                        scope = this,
-                        pageWidth = page.width,
-                        pageHeight = page.height,
-                        template = page.template,
-                        paperTone = page.paperTone
-                    )
-                }
+                    val visibleTopDoc = (-docOriginY) / totalScale - 240f
+                    val visibleBottomDoc = (size.height - docOriginY) / totalScale + 240f
 
-                // Subtle paper edge outline
-                drawRect(
-                    color = Color(page.paperTone.lineArgb).copy(alpha = 0.7f),
-                    topLeft = Offset.Zero,
-                    size = Size(page.width, page.height),
-                    style = ComposeStroke(width = 1.5f / userScale)
-                )
+                    for (layout in verticalLayouts) {
+                        if (layout.bottom < visibleTopDoc || layout.top > visibleBottomDoc) continue
 
-                // Committed strokes
-                StrokeRenderer.drawComposeStrokes(
-                    scope = this,
-                    strokes = page.strokes,
-                    selectedStrokeIds = selectedStrokeIds,
-                    selectionOffset = selectionDragOffset
-                )
+                        val isThisPageActive = layout.index == safeCurrentIndex
+                        val isGestureOnThisPage = gestureTargetPageId == layout.page.id ||
+                            (gestureTargetPageId == null && isThisPageActive)
+                        val pdfImg = layout.page.pdfBackground?.let {
+                            pdfBitmaps["${it.pdfAssetPath}#${it.pageIndex}"]
+                        }
 
-                // Committed shapes (substituting liveModifiedShape while user is dragging handles)
-                val renderedShapes = if (activeModifiedShape != null) {
-                    page.shapes.map { s -> if (s.id == activeModifiedShape.id) activeModifiedShape else s }
-                } else {
-                    page.shapes
-                }
-                ShapeRenderer.drawComposeShapes(this, renderedShapes)
-
-                // Live in-progress stroke / snapped hold shape / dragged new shape
-                if (liveStroke != null) {
-                    StrokeRenderer.drawSingleComposeStroke(this, liveStroke)
-                }
-                if (liveSnapped != null) {
-                    ShapeRenderer.drawComposeShape(this, liveSnapped)
-                }
-                if (activeDraftShape != null) {
-                    ShapeRenderer.drawComposeShape(this, activeDraftShape)
-                }
-
-                // Text annotations
-                StrokeRenderer.drawComposeTextAnnotations(this, page.textAnnotations)
-
-                // Selected shape resize & orange control handles
-                val selectedShapeToHighlight = activeModifiedShape
-                    ?: page.shapes.find { it.id == selectedShapeId }
-                if (selectedShapeToHighlight != null) {
-                    ShapeRenderer.drawComposeSelectionHandles(
-                        scope = this,
-                        shape = selectedShapeToHighlight,
-                        invScale = 1f / userScale.coerceAtLeast(0.25f)
-                    )
-                }
-
-                // Lasso loop preview
-                if (lassoPolygon.size >= 2) {
-                    val lassoPath = Path().apply {
-                        moveTo(lassoPolygon.first().x, lassoPolygon.first().y)
-                        for (i in 1 until lassoPolygon.size) {
-                            lineTo(lassoPolygon[i].x, lassoPolygon[i].y)
+                        withTransform({
+                            translate(left = layout.left, top = layout.top)
+                        }) {
+                            drawSinglePageSheet(
+                                page = layout.page,
+                                pdfImageBitmap = pdfImg,
+                                isCurrentPage = isThisPageActive,
+                                userScale = userScale,
+                                eraserRadius = eraserRadius,
+                                selectedStrokeIds = if (isThisPageActive) selectedStrokeIds else emptySet(),
+                                selectedShapeId = if (isThisPageActive) selectedShapeId else null,
+                                selectionDragOffset = if (isThisPageActive) selectionDragOffset else Offset.Zero,
+                                liveStroke = if (activeStrokePageId == layout.page.id) liveStroke else null,
+                                liveSnapped = if (isGestureOnThisPage) liveSnapped else null,
+                                activeDraftShape = if (isGestureOnThisPage) activeDraftShape else null,
+                                activeModifiedShape = if (isThisPageActive) activeModifiedShape else null,
+                                lassoPolygon = if (isGestureOnThisPage) lassoPolygon else emptyList(),
+                                activeAiBox = if (isThisPageActive) activeAiBox else null,
+                                eraserCursorPagePos = if (isGestureOnThisPage) eraserCursorPagePos else null
+                            )
                         }
                     }
-                    drawPath(
-                        path = lassoPath,
-                        color = Color(0xFFB5623E),
-                        style = ComposeStroke(
-                            width = 2.6f / userScale,
-                            cap = StrokeCap.Round,
-                            pathEffect = PathEffect.dashPathEffect(
-                                floatArrayOf(12f / userScale, 8f / userScale)
-                            )
-                        )
-                    )
-                }
-
-                // Selected strokes bounding box
-                if (selectedStrokeIds.isNotEmpty()) {
-                    val selectedStrokes = page.strokes.filter { it.id in selectedStrokeIds }
-                    HitTester.combinedBounds(selectedStrokes)?.expanded(12f)?.let { b ->
-                        val topLeft = Offset(
-                            b.left + selectionDragOffset.x,
-                            b.top + selectionDragOffset.y
-                        )
-                        drawRoundRect(
-                            color = Color(0xFFB5623E).copy(alpha = 0.08f),
-                            topLeft = topLeft,
-                            size = Size(b.width, b.height),
-                            cornerRadius = CornerRadius(10f, 10f)
-                        )
-                        drawRoundRect(
-                            color = Color(0xFFB5623E),
-                            topLeft = topLeft,
-                            size = Size(b.width, b.height),
-                            cornerRadius = CornerRadius(10f, 10f),
-                            style = ComposeStroke(
-                                width = 2.2f / userScale,
-                                pathEffect = PathEffect.dashPathEffect(
-                                    floatArrayOf(10f / userScale, 7f / userScale)
-                                )
-                            )
-                        )
-                    }
-                }
-
-                // Glowing Ask Gemini highlight box
-                if (activeAiBox != null && activeAiBox.width > 4f && activeAiBox.height > 4f) {
-                    drawRoundRect(
-                        color = Color(0xFFE67E22).copy(alpha = 0.14f),
-                        topLeft = Offset(activeAiBox.left, activeAiBox.top),
-                        size = Size(activeAiBox.width, activeAiBox.height),
-                        cornerRadius = CornerRadius(12f, 12f)
-                    )
-                    drawRoundRect(
-                        color = Color(0xFFD35400),
-                        topLeft = Offset(activeAiBox.left, activeAiBox.top),
-                        size = Size(activeAiBox.width, activeAiBox.height),
-                        cornerRadius = CornerRadius(12f, 12f),
-                        style = ComposeStroke(
-                            width = 2.8f / userScale,
-                            pathEffect = PathEffect.dashPathEffect(
-                                floatArrayOf(12f / userScale, 7f / userScale)
-                            )
-                        )
-                    )
-                }
-
-                // Eraser ring cursor feedback
-                eraserCursorPagePos?.let { cursor ->
-                    drawCircle(
-                        color = Color(0xFFB5623E).copy(alpha = 0.14f),
-                        radius = eraserRadius,
-                        center = cursor
-                    )
-                    drawCircle(
-                        color = Color(0xFFB5623E),
-                        radius = eraserRadius,
-                        center = cursor,
-                        style = ComposeStroke(width = 2f / userScale)
-                    )
                 }
             }
         }
+    }
+}
+
+private fun DrawScope.drawSinglePageSheet(
+    page: NotePage,
+    pdfImageBitmap: ImageBitmap?,
+    isCurrentPage: Boolean,
+    userScale: Float,
+    eraserRadius: Float,
+    selectedStrokeIds: Set<String>,
+    selectedShapeId: String?,
+    selectionDragOffset: Offset,
+    liveStroke: Stroke?,
+    liveSnapped: ShapeAnnotation?,
+    activeDraftShape: ShapeAnnotation?,
+    activeModifiedShape: ShapeAnnotation?,
+    lassoPolygon: List<StrokePoint>,
+    activeAiBox: PageRegionRect?,
+    eraserCursorPagePos: Offset?
+) {
+    // Soft tactile page drop shadow on desk
+    drawRoundRect(
+        color = Color.Black.copy(alpha = 0.08f),
+        topLeft = Offset(5f, 10f),
+        size = Size(page.width, page.height),
+        cornerRadius = CornerRadius(6f, 6f)
+    )
+    drawRoundRect(
+        color = Color.Black.copy(alpha = 0.04f),
+        topLeft = Offset(2f, 4f),
+        size = Size(page.width, page.height),
+        cornerRadius = CornerRadius(6f, 6f)
+    )
+
+    // Paper background: Imported PDF page or Paper template
+    if (pdfImageBitmap != null) {
+        drawImage(
+            image = pdfImageBitmap,
+            dstOffset = IntOffset.Zero,
+            dstSize = IntSize(page.width.roundToInt(), page.height.roundToInt())
+        )
+    } else {
+        PaperTemplateRenderer.drawComposeTemplate(
+            scope = this,
+            pageWidth = page.width,
+            pageHeight = page.height,
+            template = page.template,
+            paperTone = page.paperTone
+        )
+    }
+
+    // Subtle paper edge outline
+    drawRect(
+        color = Color(page.paperTone.lineArgb).copy(alpha = 0.7f),
+        topLeft = Offset.Zero,
+        size = Size(page.width, page.height),
+        style = ComposeStroke(width = 1.5f / userScale)
+    )
+
+    // Committed strokes
+    StrokeRenderer.drawComposeStrokes(
+        scope = this,
+        strokes = page.strokes,
+        selectedStrokeIds = selectedStrokeIds,
+        selectionOffset = selectionDragOffset
+    )
+
+    // Committed shapes
+    val renderedShapes = if (activeModifiedShape != null) {
+        page.shapes.map { s -> if (s.id == activeModifiedShape.id) activeModifiedShape else s }
+    } else {
+        page.shapes
+    }
+    ShapeRenderer.drawComposeShapes(this, renderedShapes)
+
+    // Live in-progress stroke / snapped hold shape / dragged new shape
+    if (liveStroke != null) {
+        StrokeRenderer.drawSingleComposeStroke(this, liveStroke)
+    }
+    if (liveSnapped != null) {
+        ShapeRenderer.drawComposeShape(this, liveSnapped)
+    }
+    if (activeDraftShape != null) {
+        ShapeRenderer.drawComposeShape(this, activeDraftShape)
+    }
+
+    // Text annotations
+    StrokeRenderer.drawComposeTextAnnotations(this, page.textAnnotations)
+
+    if (!isCurrentPage && lassoPolygon.isEmpty() && eraserCursorPagePos == null) return
+
+    // Selected shape resize & orange control handles
+    val selectedShapeToHighlight = activeModifiedShape
+        ?: page.shapes.find { it.id == selectedShapeId }
+    if (selectedShapeToHighlight != null) {
+        ShapeRenderer.drawComposeSelectionHandles(
+            scope = this,
+            shape = selectedShapeToHighlight,
+            invScale = 1f / userScale.coerceAtLeast(0.25f)
+        )
+    }
+
+    // Lasso loop preview
+    if (lassoPolygon.size >= 2) {
+        val lassoPath = Path().apply {
+            moveTo(lassoPolygon.first().x, lassoPolygon.first().y)
+            for (i in 1 until lassoPolygon.size) {
+                lineTo(lassoPolygon[i].x, lassoPolygon[i].y)
+            }
+        }
+        drawPath(
+            path = lassoPath,
+            color = Color(0xFFB5623E),
+            style = ComposeStroke(
+                width = 2.6f / userScale,
+                cap = StrokeCap.Round,
+                pathEffect = PathEffect.dashPathEffect(
+                    floatArrayOf(12f / userScale, 8f / userScale)
+                )
+            )
+        )
+    }
+
+    // Selected strokes bounding box
+    if (selectedStrokeIds.isNotEmpty()) {
+        val selectedStrokes = page.strokes.filter { it.id in selectedStrokeIds }
+        HitTester.combinedBounds(selectedStrokes)?.expanded(12f)?.let { b ->
+            val topLeft = Offset(
+                b.left + selectionDragOffset.x,
+                b.top + selectionDragOffset.y
+            )
+            drawRoundRect(
+                color = Color(0xFFB5623E).copy(alpha = 0.08f),
+                topLeft = topLeft,
+                size = Size(b.width, b.height),
+                cornerRadius = CornerRadius(10f, 10f)
+            )
+            drawRoundRect(
+                color = Color(0xFFB5623E),
+                topLeft = topLeft,
+                size = Size(b.width, b.height),
+                cornerRadius = CornerRadius(10f, 10f),
+                style = ComposeStroke(
+                    width = 2.2f / userScale,
+                    pathEffect = PathEffect.dashPathEffect(
+                        floatArrayOf(10f / userScale, 7f / userScale)
+                    )
+                )
+            )
+        }
+    }
+
+    // Glowing Ask Gemini highlight box
+    if (activeAiBox != null && activeAiBox.width > 4f && activeAiBox.height > 4f) {
+        drawRoundRect(
+            color = Color(0xFFE67E22).copy(alpha = 0.14f),
+            topLeft = Offset(activeAiBox.left, activeAiBox.top),
+            size = Size(activeAiBox.width, activeAiBox.height),
+            cornerRadius = CornerRadius(12f, 12f)
+        )
+        drawRoundRect(
+            color = Color(0xFFD35400),
+            topLeft = Offset(activeAiBox.left, activeAiBox.top),
+            size = Size(activeAiBox.width, activeAiBox.height),
+            cornerRadius = CornerRadius(12f, 12f),
+            style = ComposeStroke(
+                width = 2.8f / userScale,
+                pathEffect = PathEffect.dashPathEffect(
+                    floatArrayOf(12f / userScale, 7f / userScale)
+                )
+            )
+        )
+    }
+
+    // Eraser ring cursor feedback
+    eraserCursorPagePos?.let { cursor ->
+        drawCircle(
+            color = Color(0xFFB5623E).copy(alpha = 0.14f),
+            radius = eraserRadius,
+            center = cursor
+        )
+        drawCircle(
+            color = Color(0xFFB5623E),
+            radius = eraserRadius,
+            center = cursor,
+            style = ComposeStroke(width = 2f / userScale)
+        )
     }
 }
 
